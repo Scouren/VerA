@@ -2,7 +2,7 @@
 # Installs a release of VerA for the user who runs this, without root:
 #
 #   curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh -s -- 0.30.0     # this version
+#   curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh -s -- 0.30.1     # this version
 #
 # A version lives in $VERA_HOME/<version>; the programs in $VERA_BIN are links to the one installed last. The download is checked against
 # the release's SHA256SUMS. To remove everything: rm -r $VERA_HOME and the links.

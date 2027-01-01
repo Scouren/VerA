@@ -142,6 +142,17 @@ struct FlowBody {
   std::vector<Site> sites;
   std::set<uint32_t> direct;  // memories that a process writes with `=`: nobody else has to do with them
 
+  // The function is one for several equal parts (Flow::Twins). Then a place of the state is where the part has it for which the function
+  // runs; what each has as an input, and the constants that differ, are in its row of a table.
+  std::function<LLVMValueRef(uint64_t)> moved;
+  std::function<void(uint32_t, uint32_t, uint32_t)> sameInput;  // (object, element, its first word among the inputs)
+  std::function<LLVMValueRef(uint32_t, bool)> movedInput;
+  std::function<LLVMValueRef(uint32_t)> looseValue;  // of an expression of Design::loose, 64 bits
+  LLVMValueRef inputPtr(uint32_t u, bool plane) {    // a word of an input; the unknown bits lie the other way round
+    LLVMValueRef i = movedInput ? movedInput(u, plane) : x.ci64(plane ? ~uint64_t(u) : u);
+    return LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
+  }
+
   LLVMBasicBlockRef block(const char* n = "") { return LLVMAppendBasicBlockInContext(x.c, fn, n); }
   bool open() const { return LLVMGetInsertBlock(B()) && !LLVMGetBasicBlockTerminator(LLVMGetInsertBlock(B())); }
   void to(LLVMBasicBlockRef b) { LLVMPositionBuilderAtEnd(B(), b); }

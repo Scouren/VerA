@@ -282,6 +282,26 @@ TEST(a_core_device_limits_a_mos_transistor_as_spice_loads_it) {
   }
 }
 
+TEST(core_takes_the_device_that_top_names) {
+  const fs::path source = fs::temp_directory_path() / ("vera-ut-top-" + std::to_string(getpid()) + ".va");
+  std::ofstream(source) << kPrelude
+                        << "module ra(p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n); endmodule\n"
+                           "module rb(p, n); inout p, n; electrical p, n; analog I(p, n) <+ 2 * V(p, n); endmodule\n";
+  for (const std::string top : {"ra", "rb"}) {
+    std::string out, err;
+    CHECK_EQ(runCompiler(
+                 *parseArgs(std::vector<std::string>{"--color=never", "--emit=core", "--top=" + top, source.string()}),
+                 out, err),
+             0);
+    CHECK(out.contains("_" + top + "__layout"));
+    CHECK(!out.contains(top == "ra" ? "_rb__" : "_ra__"));
+  }
+  std::string out, err;
+  CHECK(runCompiler(*parseArgs(std::vector<std::string>{"--color=never", "--emit=core", source.string()}), out, err) !=
+        0);
+  CHECK(err.contains("--top"));
+  fs::remove(source);
+}
 TEST(a_core_device_names_the_limit_that_no_point_meets) {
   Core d("three", R"(module three(d, g, s); inout d, g, s; electrical d, g, s, di, si;
     real vgs, vgd, vds;

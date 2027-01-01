@@ -300,17 +300,20 @@ void Flow::cut() {
   for (uint32_t u : inputsFirst) all += unitCost(u);
   bool holds = false;
   for (uint32_t u : inputsFirst) holds = holds || d.holds(u);
+  const std::vector<uint32_t> units = inputsFirst;
   findViewed();
   holds = holds || !viewed.empty();
+  findWholes(units);
   const bool must = std::popcount(c.groups) > 1 || test == '4' || holds || d.settles || k.plan.wide();
-  split = must || (test != '5' && (k.seen || all > kWhole));  // (after a trial run: joinBusy has the last word)
+  split = must || !wholes.empty() ||
+          (test != '5' && (k.seen || all > kWhole));  // (after a trial run: joinBusy has the last word)
   if (!split) {
     parts.resize(1);
     parts[0].group = static_cast<uint32_t>(std::countr_zero(c.groups));
     for (auto& [pi, g] : c.procs) parts[0].procs.push_back(pi);
     return;
   }
-  // The processes of one instance with one edge list; those that write one variable together.
+  // The processes of one instance (with those below it, if `wholes` says so) with one edge list; those that write one variable together.
   std::map<std::pair<uint32_t, uint32_t>, uint32_t> at;     // (group, scope) -> part
   std::map<std::pair<uint32_t, uint32_t>, uint32_t> owner;  // variable (a memory: for each group) -> part
   std::vector<uint32_t> root;
@@ -322,7 +325,7 @@ void Flow::cut() {
   for (uint32_t i = 0; i < c.procs.size(); ++i) {
     auto [pi, g] = c.procs[i];
     const Code& code = d.codeOf(pi);
-    const uint32_t scope = k.processes[pi].second;
+    const uint32_t scope = wholes.empty() ? k.processes[pi].second : wholes[k.processes[pi].second];
     auto [it, isNew] = at.try_emplace({g, scope}, static_cast<uint32_t>(root.size()));
     if (isNew) root.push_back(it->second);
     partOf[i] = it->second;
@@ -340,21 +343,23 @@ void Flow::cut() {
   for (uint32_t i = 0; i < c.procs.size(); ++i) {
     auto [pi, g] = c.procs[i];
     auto [it, isNew] = number.try_emplace(find(partOf[i]), static_cast<uint32_t>(ps.size()));
-    if (isNew) ps.emplace_back(), ps.back().group = g, ps.back().scope = k.processes[pi].second;
+    if (isNew)
+      ps.emplace_back(), ps.back().group = g,
+                         ps.back().scope = wholes.empty() ? k.processes[pi].second : wholes[k.processes[pi].second];
     Part& p = ps[it->second];
     if (p.group != g) throw Refuse{"a variable that two clocks write"};
     p.procs.push_back(pi);
     p.cost += cost(d.codeOf(pi));
   }
-  if (k.seen && test != '4' && test != '5') joinBusy(ps, must);
-  if (ps.size() == 1 && !must) split = false;
+  if (k.seen && wholes.empty() && test != '4' && test != '5') joinBusy(ps, must);
+  if (ps.size() == 1 && !must) split = false, wholes.clear();
   std::stable_sort(ps.begin(), ps.end(), [](const Part& p, const Part& q) { return p.group < q.group; });
   if (!split) {
     parts = std::move(ps);
     return;
   }
   for (Part& p : ps) {  // small neighbours together: a mark and a call each cost something too
-    if (!parts.empty() && parts.back().group == p.group && parts.back().cost + p.cost < 30) {
+    if (wholes.empty() && !parts.empty() && parts.back().group == p.group && parts.back().cost + p.cost < 30) {
       parts.back().procs.insert(parts.back().procs.end(), p.procs.begin(), p.procs.end());
       parts.back().cost += p.cost;
     } else {
@@ -362,6 +367,7 @@ void Flow::cut() {
     }
   }
   findShared();
+  findTwins();
 }
 
 bool Flow::known(uint32_t id) const {
@@ -438,7 +444,7 @@ bool Flow::known(uint32_t id) const {
     }
   };
   if (!can(id, can)) return false;
-  Shape cone(d, {});
+  Shape cone(d, std::vector<std::pair<uint32_t, uint32_t>>());
   try {
     cone.expr(id);
   } catch (const Refuse&) {
@@ -497,18 +503,28 @@ FlowKernel Flow::make(const std::string& prefix) {
     pendAt = more(8 * actWords(), 64), openAt = more(8 * actWords(), 64), dimAt = more(8 * actWords(), 64),
     murkyAt = more(8 * actWords(), 64);
   for (bool isTrial : {true, false}) {
-    for (uint32_t i = 0; i < parts.size(); ++i) parts[i].fast = version(parts[i], i, false, isTrial);
-    for (uint32_t i = 0; i < parts.size(); ++i) parts[i].slow = version(parts[i], i, true, isTrial);
+    for (const bool isSlow : {false, true})
+      forParts(isTrial, 0, [&](Part& p, uint32_t i) { (isSlow ? p.slow : p.fast) = version(p, i, isSlow, isTrial); });
     endStage(isTrial ? "parts, tried" : "parts");
-    if (isTrial && split) arrange(), findReaders();
+    if (!isTrial) break;
+    shareTrial();
+    if (split) arrange(), findReaders();
+    for (Twins& t : twins) seatTwins(t);
     endStage("arrange");
   }
   fastStops = parts.back().stops[0];
   LLVMValueRef fast = parts.back().fast, other = parts.back().slow, undo = nullptr, step = nullptr;
   if (split) {
-    for (uint32_t i = numLogic; i < parts.size(); ++i)
-      for (int v = 0; v < 2; ++v)
-        if (!parts[i].shadows.empty() || !parts[i].log.empty()) parts[i].commit[v] = commitFunction(parts[i], i, v);
+    forParts(false, numLogic, [&](Part& p, uint32_t i) {
+      if (p.shadows.empty() && p.log.empty()) return;
+      for (int v = 0; v < 2; ++v) share(shared, false), p.commit[v] = commitFunction(p, i, v);
+    });
+    for (const Twins& t : twins)
+      for (uint32_t m : t.members) {
+        const Part& p = parts[t.members[0]];
+        parts[m].fast = p.fast, parts[m].slow = p.slow, parts[m].commit[0] = p.commit[0],
+        parts[m].commit[1] = p.commit[1];
+      }
     undo = undoFunction();
     step = stepFunction(false);
   } else {
@@ -558,22 +574,33 @@ void deleteFunction(LLVMValueRef f) {
 
 std::pair<double, double> flowCosts(Unit& x, Design& d, const Shape& c, Uniforms& uniforms) {
   try {
-    return Flow(x, d, c, uniforms).costs();
+    Flow f(x, d, c, uniforms);
+    f.mayShare = false;
+    return f.costs();
   } catch (const Refuse&) {  // it cannot be one
     return {HUGE_VAL, 0};
   }
 }
 
 FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, const std::string& name) {
-  for (uint32_t joined = Flow::kMostJoined;; joined /= 4) {
+  bool mayShare = true;
+  for (uint32_t joined = Flow::kMostJoined;;) {
     Flow f(x, d, c, uniforms);
-    f.mostJoined = joined;
+    f.mostJoined = joined, f.mayShare = mayShare;
     try {
       return f.make(name);
     } catch (const Refuse& r) {
+      d.loose.clear();
       if (f.fn) deleteFunction(f.fn);
       for (size_t i = f.out.made.size(); i-- > 0;) deleteFunction(f.out.made[i]);
-      if (!r.large || joined < Flow::kLeastJoined) throw;  // (else its parts smaller)
+      if (!f.wholes.empty()) {  // not with one function for equal parts, then
+        if (testSwitch("VERA_DIG_STATS") >= '3')
+          std::fprintf(stderr, "vera digital: no equal parts: %s\n", r.why.c_str());
+        mayShare = false;
+        continue;
+      }
+      if (!r.large || joined < Flow::kLeastJoined) throw;
+      joined /= 4;  // its parts smaller
     }
   }
 }

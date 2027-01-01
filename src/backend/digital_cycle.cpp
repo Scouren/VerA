@@ -82,7 +82,7 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
   while (!todo.empty() && work < 4'000'000) {
     const Ref r = todo.back();
     todo.pop_back();
-    Shape cone(d, {});
+    Shape cone(d, std::vector<std::pair<uint32_t, uint32_t>>());
     Shape* lane = nullptr;
     bool good = true;
     try {
@@ -369,16 +369,51 @@ struct Components {
     std::iota(root.begin(), root.end(), 0u);
     leads.resize(d.procs.size());
     std::map<uint32_t, uint32_t> holder;  // variable -> a process that uses it
+    // A unit of the logic is looked at once: whoever reads it later uses the variables below it as the first one does.
+    struct Below {
+      uint32_t first = kNone32;  // the process that came first
+      bool some = false;         // there are variables
+      std::string why;           // or nobody can have it
+    };
+    std::map<uint32_t, Below> logic;
+    const std::vector<uint8_t> all(k.plan.units.size(), 1);
+    auto use = [&](uint32_t i, const Shape& text, auto&& self) -> bool {
+      bool some = false;
+      for (const Ref& r : text.refs) {
+        if (d.cls[r.obj] != Class::State || d.rom[r.obj]) continue;
+        some = true;
+        if (const auto [it, isNew] = holder.try_emplace(r.obj, i); !isNew) unite(i, it->second);
+      }
+      for (uint32_t u : text.units) {
+        const auto [it, isNew] = logic.try_emplace(u);
+        Below& b = it->second;
+        if (isNew) {
+          b.first = i;
+          try {
+            Shape body(d, &all);
+            body.body(u);
+            b.some = self(i, body, self);
+          } catch (const Refuse& r) {
+            b.why = r.why;
+            throw;
+          }
+        } else if (!b.why.empty()) {
+          throw Refuse{b.why};
+        } else if (b.some) {
+          unite(i, b.first);
+        }
+        some = some || b.some;
+      }
+      return some;
+    };
     for (uint32_t i = 0; i < d.procs.size(); ++i) {
       try {
         leads[i] = d.leadsOf(d.procs[i].first);
-        const Shape one(d, {d.procs[i]});
+        Shape one(d, &all);
+        one.code(d.codeOf(d.procs[i].first));
+        use(i, one, use);
         checkWrites(d.procs[i].first);
         if (one.refs.empty()) throw Refuse{"a process that does nothing"};
-        for (const Ref& r : one.refs) {
-          if (d.cls[r.obj] != Class::State || d.rom[r.obj]) continue;
-          if (const auto [it, isNew] = holder.try_emplace(r.obj, i); !isNew) unite(i, it->second);
-        }
       } catch (const Refuse& r) {
         drop(d.procs[i].first, r.why);
       }
@@ -481,6 +516,7 @@ struct Components {
   bool isCompact(const std::vector<Shape*>& lanes) {
     if (lanes.size() != 1 || ownClocks || onlyFlow || lanes[0]->says() || lanes[0]->ordered()) return false;
     if (!k.seen) return lanes[0]->exprN.size() < kCompact;
+    if (lanes[0]->exprN.size() > 20000) return false;  // (not worth the time to estimate)
     const auto [program, chosen] = flowCosts(x, *design, *lanes[0], uniforms);
     if (tell) std::fprintf(stderr, "vera digital: a cycle costs about %.0f, %.0f as a lane\n", program, chosen);
     return chosen < program;

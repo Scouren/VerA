@@ -175,8 +175,13 @@ void emitGpuImage(Compilation& c, std::span<const ModelInput> models, std::span<
   c.output += irDump ? ir : image;
 }
 
-// --emit=core: the text of the one device.
+// --emit=core: the text of the one device, or of the one that --top names.
 void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen) {
+  if (models.size() > 1)
+    if (const auto top =
+            std::ranges::find(models, c.options.top, [&](const ModelInput& m) { return c.strings.str(m.name()); });
+        top != models.end())
+      models = models.subspan(static_cast<size_t>(top - models.begin()), 1);
   ModelInput device = models[0];
   const std::string module(c.strings.str(device.name())),
       name = c.options.coreName.empty() ? module : c.options.coreName;

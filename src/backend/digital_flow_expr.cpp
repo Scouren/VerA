@@ -145,6 +145,7 @@ LLVMValueRef FlowBody::cell(LLVMTypeRef t, LLVMValueRef init) {
 }
 
 LLVMValueRef FlowBody::bytePtr(LLVMValueRef p, uint64_t off) {
+  if (moved && p == st) return moved(off);
   LLVMValueRef i = x.ci64(off);
   return LLVMBuildInBoundsGEP2(B(), x.i8, p, &i, 1, "");
 }
@@ -229,15 +230,15 @@ V FlowBody::loadReg(uint32_t r) {
 V FlowBody::external(uint32_t o, uint32_t elem) {
   const uint32_t w = k.objects[o].width;
   const uint32_t u = uniforms.of(k.objRt[o].slot + elem, o, w, body ? body->where : InNet);
+  if (sameInput) sameInput(o, elem, u);
   for (uint32_t n = 0; n < wordsOf(w); ++n) {
     out.reads.insert(u + n), reads.inputs.insert(u + n);
     if (!inView) uniforms.hard.insert(u + n);
   }
-  LLVMValueRef i = x.ci64(u), p = LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, "");
-  LLVMValueRef v = load(w > 64 ? ty(w) : x.i64, p), b = nullptr;
+  LLVMValueRef v = load(w > 64 ? ty(w) : x.i64, inputPtr(u, false)), b = nullptr;
   if (w > 64) LLVMSetAlignment(v, 8);
-  for (uint32_t n = 0; n < wordsOf(w) && (slow || checked); ++n) {  // the unknown bits lie the other way round
-    LLVMValueRef j = x.ci64(~uint64_t(u + n)), one = load(x.i64, LLVMBuildInBoundsGEP2(B(), x.i64, uni, &j, 1, ""));
+  for (uint32_t n = 0; n < wordsOf(w) && (slow || checked); ++n) {
+    LLVMValueRef one = load(x.i64, inputPtr(u + n, true));
     if (w <= 64)
       b = one;
     else
@@ -318,8 +319,9 @@ LLVMValueRef FlowBody::word(uint32_t o, uint32_t list, LLVMValueRef& good, Use u
 }
 
 LLVMValueRef FlowBody::wordPtr(const Mem& m, LLVMValueRef at, bool plane) {
-  LLVMValueRef i = at;
-  return LLVMBuildInBoundsGEP2(B(), intTy(8 * m.stride), bytePtr(st, plane ? m.plane : m.at), &i, 1, "");
+  // (Not an integer of 192 bits: LLVM has those at every 32 bytes.)
+  LLVMTypeRef step = m.stride <= 8 ? intTy(8 * m.stride) : LLVMArrayType2(x.i64, m.stride / 8);
+  return LLVMBuildInBoundsGEP2(B(), step, bytePtr(st, plane ? m.plane : m.at), &at, 1, "");
 }
 
 V FlowBody::readWord(uint32_t o, uint32_t list) {
@@ -531,6 +533,7 @@ V FlowBody::ex(uint32_t id) {
   uint32_t o, elem;
   uint64_t known;
   if (d.value(id, known)) return lit(known, w);
+  if (d.loose.contains(id)) return V{cut(fit(looseValue(id), 64, w), w), nullptr, w};
   switch (e.op) {
     case EOp::Const: {
       const LogicVec& v = k.consts[e.a];

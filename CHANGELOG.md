@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.30.2 — 2027-01-01
+
+**Wrong results, mended**
+
+- `idt(x, ic, reset)` in a device (`--emit=osdi`, `--emit=core`): while the reset holds, the value is `ic` at once, and it goes on from there afterwards (LRM 4.5.4). Before, it only
+  drew near `ic` with a time constant of 1 s: wrong in every transient with a reset, in ngspice too. `vera --run` and compiled programs were right, and so was `idt` without a reset.
+  A reset that hangs directly on the voltage the integral drives (`V(o) <+ idt(x, 0, V(o) > 1)`) has no solution where it switches: ngspice stops there now, as `vera --run` always did.
+  Let it hang on a variable (`y = idt(x, 0, y > 1)`) or on an event, or use `idtmod`.
+- A compiled Verilog program could leave out the first run of an `always @*` block whose inputs had been x since the beginning. Its variables then stayed x until an input changed again. It
+  took two clocks, a block that no kernel evaluates (because of a `force`, a `$monitor`, a `$strobe` or a thread that waits for what it reads; a value change dump beside them), and its first
+  known input in the same cycle as the kernel's first. `vera --run` was right.
+
 ## v0.30.1 — 2027-01-01
 
 **Wrong results, mended**

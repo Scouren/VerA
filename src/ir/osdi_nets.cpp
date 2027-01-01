@@ -9,6 +9,13 @@
 // idt(x, ic) (LRM 4.5.4). Its small-signal transfer 1 / (j w) is neither a conductance nor a
 // capacitance, and the simulator integrates better than the operator's own state could.
 // I(N) <+ ddt(V(N)) - x; in a static analysis with an initial condition V(N) - ic instead.
+// idt(x, ic, reset): the row is the same, and V(N) goes on while the reset holds. If it went back to ic its charge would
+// jump, which the simulator sees as a current; if it stood still ddt(V(N)) would jump, and with V(N) near 0 no step is
+// short enough then for the simulator's truncation error, which is relative to V(N) (ngspice: "Timestep too small"). What
+// the integral has of it is counted from the last accepted point at which the reset held: a variable keeps V(N) - ic of
+// that point, 0 before there was one (also where nobody accepts a static point, as in OSDI), and is taken off; while the
+// reset holds, the integral is ic. So the reset is seen at the step behind it, and V(N) is the sum of all that there was:
+// after a million periods of a sawtooth, reltol = 1e-3 lets a thousand periods pass in a charge.
 //
 // laplace_*(x, ...) (LRM 4.5.11): H(s) = N(s) / D(s), an ordinary system of linear equations in nets. With
 // z_0 the input filtered by 1 / D and z_k = t^k (d/dt)^k z_0:
@@ -60,14 +67,19 @@ uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b,
 uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const std::string& held) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   const uint32_t n = static_cast<uint32_t>(insts.size()), first = static_cast<uint32_t>(m.nets.size());
-  std::vector<uint32_t> netOf(n, kNone32), state;
+  std::vector<uint32_t> netOf(n, kNone32), offsetOf(n, kNone32), state;
   for (uint32_t i = 0; i < n; ++i) {
     if (static_cast<AOp>(insts[i].op) != AOp::CallOp || static_cast<Builtin>(insts[i].a) != Builtin::Idt ||
         insts[i].b >= n)
       continue;
     netOf[i] = static_cast<uint32_t>(m.nets.size());
-    m.nets.push_back(intern("idt" + std::to_string(state.size())));
+    const std::string name = "idt" + std::to_string(state.size());
+    m.nets.push_back(intern(name));
     state.push_back(m.numStates++);
+    if (const std::vector<uint32_t> cells = argCellsOf(m, insts[i]); cells.size() > 2 && insts[cells[2]].a != kNone32) {
+      offsetOf[i] = static_cast<uint32_t>(m.memory.size());
+      m.memory.push_back({.name = intern(name + "$offset"), .first = m.memoryCells()});
+    }
   }
   const uint32_t added = static_cast<uint32_t>(state.size());
   if (added == 0) return 0;
@@ -95,21 +107,25 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
       if (arg[k] != kNone32) types[k] = nb.inst(arg[k]).type;
     }
     const uint32_t v = value(AOp::Potential, net);
-    uint32_t rate = value(AOp::Neg, arg[0]);
+    uint32_t rate = value(AOp::Neg, arg[0]), holds = kNone32;
+    if (offsetOf[i] != kNone32) {
+      holds = value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer);
+      if (arg[1] == kNone32) arg[1] = nb.constant(0.0);
+    }
     if (arg[1] != kNone32) {
       const uint32_t name = nb.constant(static_cast<double>(text), Type::String),
                      list = value(AOp::Arg, name, kNone32, argclass::kLiteral, Type::String);
-      uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
+      const uint32_t still = nb.effect(AOp::CallN, static_cast<uint32_t>(Builtin::Analysis), list, kNone32, origin);
       nb.inst(still).type = Type::Integer;
-      if (arg[2] != kNone32)
-        still = value(AOp::LogOr, still, value(AOp::CmpNe, arg[2], nb.constant(0.0, types[2]), kNone32, Type::Integer),
-                      kNone32, Type::Integer);
       rate = value(AOp::Select, still, value(AOp::Sub, v, arg[1]), rate);
     }
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Neg, v), origin);
     nb.effect(AOp::ContribFlow, net, kNone32, value(AOp::Ddt, v, state[net - first]), origin);
     nb.effect(AOp::ContribFlow, net, kNone32, rate, origin);
-    return v;
+    if (holds == kNone32) return v;
+    const uint32_t offset = value(AOp::Load, offsetOf[i]);
+    nb.effect(AOp::Store, offsetOf[i], kNone32, value(AOp::Select, holds, value(AOp::Sub, v, arg[1]), offset), origin);
+    return value(AOp::Select, holds, arg[1], value(AOp::Sub, v, offset));
   };
   rebuildAmir(m, after, replace, FpModel::Exact, size_t(n) + 16 * added);
   return added;

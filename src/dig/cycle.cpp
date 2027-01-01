@@ -559,6 +559,21 @@ void Kernel::runPendingInCells(uint32_t i) {
     sweepAnew([] {});
     cycle.still = still;
   };
+  // The sweeps here are silent, and some blocks are not evaluated in them (whenWanted): one that has never run, or that keeps its value
+  // until something it names changes. What such a one waits for, as it is now: if it is another value at the end, the block has to hear.
+  std::vector<std::pair<uint32_t, std::vector<LogicVec>>> deaf;
+  auto awaited = [&](uint32_t u) {
+    std::vector<LogicVec> v;
+    for (const std::vector<uint32_t>& ds : eventControls[codes[processes[plan.units[u].id].first].ins[0].a].deps)
+      for (uint32_t o : ds)
+        if (o = rep(o); staticSlot_[o] != kNone32)
+          for (uint32_t e = 0; e < objects[o].count; ++e) v.push_back(vals[staticSlot_[o] + e]);
+    return v;
+  };
+  if (cycle.netLater)
+    for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
+      if (plan.units[u].id != kNone32 && plan.units[u].proc && whenWanted(u) != Wanted::Evaluate)
+        deaf.emplace_back(u, awaited(u));
   std::vector<std::pair<uint32_t, LogicVec>> later;  // (what does not follow from the inputs alone: Plan::Keep)
   // What waits for the sweep does so still when both are over: a block may wait for a change that they undo and make.
   std::vector<uint64_t> dirty;
@@ -607,6 +622,8 @@ void Kernel::runPendingInCells(uint32_t i) {
     if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
         planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0)))
       notify(o, {}, false);
+  for (const auto& [unit, was] : deaf)
+    if (awaited(unit) != was) mark(unit);
 }
 
 // Whether a memory still has a word with x or z bits: the kernel then looks at two planes.

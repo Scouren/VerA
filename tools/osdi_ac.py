@@ -20,7 +20,7 @@ MODEL = """`include "disciplines.vams"
 module flt(in, out);
   inout in, out;
   electrical in, out;
-  parameter integer kind = 0 from [0:8];
+  parameter integer kind = 0 from [0:12];
   parameter real w0 = 6.283185307179586e6, td = 0.1u;
   real y;
   analog begin
@@ -33,6 +33,10 @@ module flt(in, out);
       5: y = laplace_nd(V(in), '{0.0, 2.0 / w0}, '{0.0, 1.0 / w0, 1.0 / (w0 * w0)});
       6: y = w0 * idt(V(in), 0.0);
       7: y = absdelay(V(in), td);
+      8: y = w0 * idt(V(in), 0.5);
+      9: y = w0 * idt(V(in), 0.5, 0);
+      10: y = idt(V(in), 2.0 * V(in), 1);
+      11: y = idt(1e6 * V(in), 0.25, $abstime > 0.5u && $abstime < 0.7u);
       default: y = 0.0;
     endcase
     I(out) <+ (V(out) - y) / 50.0;
@@ -61,6 +65,9 @@ def transfer(kind, s, order):
         lambda: 2 / (1 + p),
         lambda: 1 / p,
         lambda: pade(order, s * TD) if order else 1.0,   # without the option: the input without its delay (VA0907)
+        lambda: 1 / p,   # an integral with an initial condition
+        lambda: 1 / p,   # ... and a reset that does not hold
+        lambda: 2.0,     # ... that holds: the initial condition
     ][kind]()
 
 
@@ -93,7 +100,7 @@ def main():
         for order in (0, 4, 8):
             lib = os.path.join(dir, f"flt{order}.osdi")
             subprocess.run([os.path.abspath(a.vera), "-w", "--emit=osdi", "-o", lib, source] + ([f"--osdi-absdelay=pade:{order}"] if order else []), check=True)
-            for kind in range(8) if order == 0 else [7]:
+            for kind in range(11) if order == 0 else [7]:
                 worst = 0.0
                 for f, re, _, im in curve(lib, kind, "dc 0 ac 1", "ac dec 5 1e3 1e8", "real(v(out)) imag(v(out))"):
                     want = transfer(kind, 2j * math.pi * f, order) / (1 + 50 / 1e9)
@@ -107,6 +114,14 @@ def main():
             want = 0.0 if x < 0 else 1 - math.exp(-damp * x) * (math.cos(turn * x) + damp / turn * math.sin(turn * x))
             worst = max(worst, abs(v - want))
         bad |= worst > 1e-4
+        # An integral of 1e6 / s that begins at 0.25, is held there from 0.5 us to 0.7 us and counts on from there.
+        for method in ("trap", "gear"):
+            held = 0.0
+            for t, v in curve(os.path.join(dir, "flt0.osdi"), 11, "1", f"option method={method}\ntran 1n 0.95u 0 1n", "v(out)"):
+                want = 0.25 + (0.0 if 0.5e-6 < t < 0.7e-6 else 1e6 * (t if t <= 0.5e-6 else t - 0.7e-6))
+                held = max(held, abs(v - want) if min(abs(t - 0.5e-6), abs(t - 0.7e-6)) > 1.5e-9 else 0.0)
+            bad |= held > 2e-3  # (two steps of 1 ns)
+            print(f"tran  kind 11 {method}   largest error of an integral that is reset {held:.1e}{'  WRONG' if held > 2e-3 else ''}")
         print(f"tran  kind 0         largest error of a unit step {worst:.1e}{'  WRONG' if worst > 1e-4 else ''}")
     return int(bad)
 

@@ -52,7 +52,7 @@ Before the run `src/dig/netlist.cpp` makes a table of *elements*, the assignment
 The last point is a promise: the order of events within a time step is the one that an event per evaluation would give, also where 11.4.2 leaves it open. `tools/digital_fuzz.py --kind events` writes designs that print it. With a VPI application,
 and with driver access of Verilog-AMS, every element is evaluated the general way, as `Element::General` is.
 
-An overtaken value (inertial delay, 6.1.3) stays in the queue and does nothing when its time comes: taking it out could take out a time step that `$monitor`, a dump or the VPI would have seen.
+An overtaken value (inertial delay, 6.1.3) stays in the queue and does nothing when its time comes: taking it out could take out a time step that `$monitor`, a dump or the VPI would have seen. A net that takes a value and gives it back within one time step starts such a delay again in the event queue, and not in the plan, which evaluates it once; the standard leaves that open (11.4.2), so the two may differ there.
 
 ### Time 0
 

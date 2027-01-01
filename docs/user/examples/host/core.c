@@ -5,7 +5,7 @@
 
 #include "vams_core.h"
 
-// What the object of diode.ll exports: vera_v14_<name>__<entry>.
+// What the object of diode.ll exports: vera_v15_<name>__<entry>.
 #define ENTRY(entry) VAMS_CORE_SYMBOL(diode, entry)
 extern const vams_core_layout ENTRY(layout);
 vams_core_initialize ENTRY(initialize);

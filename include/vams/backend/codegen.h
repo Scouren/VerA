@@ -324,7 +324,7 @@ struct CoreText {
 // The module with its first point in instructions (coreOperators): an `@(initial_step)` that sets variables from the card for good runs at
 // every evaluation, another one while no point was accepted. Null: it has none of them.
 std::unique_ptr<AmirModule> coreModule(const AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
-// --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v14_<name>__*` (docs/core.md). The
+// --emit=core: the module as LLVM IR text that needs no library, its symbols `vera_v15_<name>__*` (docs/core.md). The
 // error: what it uses that this output has no place for.
 std::expected<CoreText, std::string> compileCore(const ModelInput& in, const StringInterner& strings,
                                                  const CodegenOptions& options, const TargetInfo& host,

@@ -113,7 +113,7 @@
                 remove-references-to -t ${vera} $out/bin/vera
                 cd $TMPDIR
                 for f in ${./docs/examples}/{diode.va,counter.v}; do $out/bin/vera --run $f > /dev/null; done
-                $out/bin/vera --emit=core --name=diode -o diode.ll ${./docs/examples}/diode.va && grep -q vera_v14_diode__linearize diode.ll
+                $out/bin/vera --emit=core --name=diode -o diode.ll ${./docs/examples}/diode.va && grep -q "vera_v[0-9]*_diode__linearize" diode.ll
               '';
         in
         {

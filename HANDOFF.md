@@ -16,12 +16,9 @@ them in its own distribution), then the tag `vX.Y.Z` on `main`: `release.yml` ru
 * **LLVM** 18 to 23; only the shared library is needed. 23 makes the fastest programs (packages: apt.llvm.org). Choose with `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so`.
 * **Processor.** The SIMD code is written once against portable vector types (`include/vams/base/simd.h`, `src/simd/kernels.cpp`), and kernels are LLVM vectors of the target's width, so
   neither names a processor. x86-64 adds variants chosen at start-up and a few faster instructions behind a test of the target. 64-bit ARM has its branch in CMakeLists.txt, `src/gm`
-  and `src/backend/llvm_codegen.cpp`, **but nobody has built or run it there yet**: everything so far ran on x86-64.
+  and `src/backend/llvm_codegen.cpp`; `ci.yml` builds it there and runs the tests. The baselines of counted instructions are x86-64's.
 * **System.** Linux. WSL2 should do and is untested. macOS needs work: finished programs and libraries are linked as ELF (`src/backend/link.cpp`), and `src/backend/object_cache.cpp`
   reads ELF and `/proc`. On an Apple computer, an ARM Linux in a container or virtual machine is the shorter way.
-
-**First thing to do on ARM:** build, then `./check.sh`. Expect to look at: `src/simd/dispatch.cpp` (one variant, "native"), `vams_gm_*` against its goldens (the results are meant to be
-the same bits), `resolveTarget` for a CPU named with `--target-cpu`, and the baselines of counted instructions, which are x86-64's.
 
 ## 2. The loop for one change
 
@@ -83,7 +80,7 @@ its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
    `--dir` first, for Verilator's programs are built for the machine), then what the note says is left.
 
 ### B. Not started
-5. **Build and check on 64-bit ARM** (section 1), if that is where it is to run.
+5. **macOS and Windows**: the releases are for Linux; what stands in the way is in section 1.
 6. **Threads**: digital programs can use several (`src/dig/cycle.cpp`, `include/vams/dig/workers.h`), but only when
    told: `VERA_DIG_THREADS=8 ./program`; batches of device models: `VAMS_THREADS`. Two cores were all there was to measure. Measure from 4 cores
    up, then set the default by the size of the design.

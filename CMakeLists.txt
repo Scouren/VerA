@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(vera VERSION 0.24.0 LANGUAGES C CXX)
+project(vera VERSION 0.30.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -511,7 +511,7 @@ foreach(tool vera vera-test)
   endif()
 endforeach()
 
-# --- installation: `cmake --install`, `cpack -G DEB` (configured with -DVAMS_INSTALL=ON) ------
+# --- installation: `cmake --install` (configured with -DVAMS_INSTALL=ON); the packages of a release: tools/release/ ------
 install(TARGETS vera vera-osdi-host RUNTIME)
 install(TARGETS vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera)
 if(VAMS_LTO_READY)
@@ -520,15 +520,3 @@ endif()
 install(DIRECTORY stdlib DESTINATION ${CMAKE_INSTALL_DATADIR}/vera)
 install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DOCDIR})
 install(FILES runtime/vams_model.h include/vams/vpi/vpi_user.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vera)
-
-set(CPACK_PACKAGE_NAME vera)
-set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Compiler for Verilog, Verilog-A and Verilog-AMS")
-set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
-set(CPACK_STRIP_FILES ON)
-set(CPACK_DEBIAN_PACKAGE_MAINTAINER "vera")
-set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # libLLVM, libstdc++
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "g++")  # it links what vera makes
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "lld")
-set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
-include(CPack)

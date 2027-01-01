@@ -10,11 +10,13 @@
 #include "vams/sim/transcript.h"
 
 // disciplines.vams, constants.vams, the SPICE primitives: in a folder `stdlib` beside the program, for one that was copied
-// somewhere; else where it was built or installed.
+// somewhere; in ../share/vera of an installation, wherever that lies; else where it was built.
 static std::string stdlibDir() {
   std::error_code ec;
-  const std::filesystem::path beside = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path() / "stdlib";
-  return !ec && std::filesystem::is_directory(beside, ec) ? beside.string() : VAMS_STDLIB_DIR;
+  const std::filesystem::path own = std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
+  for (const std::filesystem::path& at : {own / "stdlib", own.parent_path() / "share" / "vera" / "stdlib"})
+    if (!own.empty() && std::filesystem::is_directory(at, ec)) return at.string();
+  return VAMS_STDLIB_DIR;
 }
 
 int main(int argc, char** argv) {

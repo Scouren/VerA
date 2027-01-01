@@ -3,14 +3,14 @@
 `vera` reads Verilog (IEEE 1364-2005), Verilog-A and Verilog-AMS (LRM 2023), runs a design, or compiles it: into a native program, a library for a
 circuit simulator, or a netlist for synthesis. One driver, one front end, one LLVM back end, written in C++23.
 
-**Which VerA is this?** The compiler in C++, version 0.24 and later, on the branch `vera-cpp` (called `vamsc` until 0.1). The VerA on `main` of the same repository, versions up to 0.23, is another program, written in Zig,
-and the two share no code; where these documents mean that one they say "VerA 0.23". Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)).
+**Documentation: <https://scouren.github.io/VerA/>**, from a first model to a device in a simulator of your own. What changed: [CHANGELOG.md](CHANGELOG.md).
+Licence: Apache 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). "VerA 0.23" in these documents is the program before this one, in Zig; the two share no code.
 
 * **Run**: `vera --run` simulates Verilog on an event-driven four-state kernel, and analog or mixed testbenches with Newton's method, transients, ac and noise.
 * **Compile**: `--emit=exe` makes a program that prints the same. Both are compared byte for byte on every testbench in `tests/`.
 * **Export**: `--emit=osdi` for ngspice and other OSDI simulators, `--emit=shared` for a C interface of our own, `--emit=rtlil` for Yosys.
 * **Conform**: of the VAMS Conformance Suite 1,273 of 1,274 Verilog, 2,044 of 2,065 Verilog-A and 730 of 739 Verilog-AMS sources pass by a judge that also asks for the reason
-  of a refusal ([docs/conformance](docs/conformance/README.md)). By the suite's own, with the tests of Icarus Verilog and five other projects, 6,675 of 6,715 do; each other one is explained in
+  of a refusal ([docs/conformance](docs/conformance/README.md)). By the suite's own, with the tests of Icarus Verilog and five other projects, 6,700 of 6,733 do; each other one is explained in
   [suite.md](docs/conformance/suite.md).
 
 What is left to do, and how to build and test step by step: [HANDOFF.md](HANDOFF.md).
@@ -20,18 +20,30 @@ Contents: [Install](#install) · [Use](#use) · [How it works](#how-it-works) ·
 
 ## Install
 
-Needed: Linux on x86-64 (64-bit ARM is prepared for, and nobody has tried it), GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and
-lld are used when they are there. At run time `cc` links what VerA produces. Python 3 runs the checks.
+On Linux, x86-64 or 64-bit ARM, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36 and what came after):
+
+    curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh
+
+installs the latest release below your home directory, with the LLVM it needs. Or take a package from the [releases](https://github.com/Scouren/VerA/releases):
+
+    sudo apt install ./vera_0.30.0-1_amd64.deb            # Debian, Ubuntu, Mint
+    sudo dnf install ./vera-0.30.0-1.x86_64.rpm           # Fedora
+    sudo pacman -U ./vera-0.30.0-1-x86_64.pkg.tar.zst     # Arch
+
+With Nix, `nix profile add github:Scouren/VerA` builds and installs it. A C compiler (`cc`, with the C++ library) links the programs and libraries that VerA makes;
+`vera --run`, `--emit=core`, `--emit=rtlil` and `--emit=lib` do without.
+
+**From source** it takes GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and lld are used when they are
+there. Python 3 runs the checks. `nix develop` has all of it.
 
     cmake -S . -B build -G Ninja && cmake --build build      # build/vera
     ./check.sh                                               # the same build, then every check
     ./build.sh                                               # without CMake: the compiler and its libraries, in build-plain/
 
-With Nix, `nix develop` has all of it (GCC 13, LLVM 23), and `nix build` or `nix profile install .` makes and installs the package. For a Debian package, or an
-installation elsewhere, configure with `-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cpack -G DEB` in the build directory or `cmake --install build`: only a
-compiler configured so finds its libraries where they are installed. A tag `vX.Y.Z` publishes that Debian package (`.github/workflows/package.yml`).
+`-DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr`, then `cmake --install build`, installs it. A release is a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds the packages
+(`tools/release/`), runs every check and publishes them.
 
-The program can be copied elsewhere with the folder `stdlib` beside it: it looks there first for `disciplines.vams` and the others. `vera --version` says which commit it was made of and which
+An installation works wherever its folder lies. The program alone can be copied with the folder `stdlib` beside it: it looks there first for `disciplines.vams` and the others. `vera --version` says which commit it was made of and which
 version the interface of `--emit=core` has.
 
 `-DVAMS_LLVM_LIBRARY=/path/to/libLLVM.so` chooses one of several LLVMs. LLVM 23 gives the best code; versions below 23 miscompile a pattern that VerA works around

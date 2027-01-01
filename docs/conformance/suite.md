@@ -20,7 +20,7 @@
 | VA-Models | 92 | | |
 | **all 6,733** | **6,700** | **20** | **13** |
 
-(VerA 0.24.0, December 31, 2026; the suite at `2325298`, without the tests that asked for what no clause asks: "What was wrong in the suite" below.)
+(VerA 0.30.0, December 31, 2026; the suite at `2325298`, without the tests that asked for what no clause asks: "What was wrong in the suite" below.)
 
 None of the 20 is a fault: 18 want one of several answers that the standard allows, 2 are examples of the standard that break its own rule. What VerA does there, and what the standard says, is in
 [standard.md](../standard.md). `suite.tsv` is the list, to compare a later run with.

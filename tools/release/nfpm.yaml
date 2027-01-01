@@ -1,0 +1,31 @@
+# The Linux packages of a release, from the folder that stage.sh makes (pack.sh).
+name: vera
+arch: ${VERA_ARCH}
+platform: linux
+version: ${VERA_VERSION}
+release: 1
+section: devel
+priority: optional
+maintainer: OmarSiwy <OmarSiwy@users.noreply.github.com>
+description: |
+  Compiler for Verilog, Verilog-A and Verilog-AMS.
+  Runs designs and testbenches, and compiles them to programs, to libraries for circuit simulators (OSDI and others) and to netlists
+  for synthesis.
+homepage: https://scouren.github.io/VerA/
+license: Apache-2.0
+contents:
+  - { src: "${VERA_ROOT}/bin/*", dst: /usr/bin/, expand: true }
+  - { src: "${VERA_ROOT}/lib/vera", dst: /usr/lib/vera, type: tree, expand: true }
+  - { src: "${VERA_ROOT}/include/vera", dst: /usr/include/vera, type: tree, expand: true }
+  - { src: "${VERA_ROOT}/share/vera", dst: /usr/share/vera, type: tree, expand: true }
+  - { src: "${VERA_ROOT}/share/doc/vera", dst: /usr/share/doc/vera, type: tree, expand: true }
+overrides:          # what it makes is linked by the system's C compiler, with the C++ library
+  deb:
+    depends: [libc6 (>= 2.35), "libstdc++6 (>= 12)", libgcc-s1]
+    recommends: [g++]
+  rpm:
+    depends: [glibc >= 2.35, libstdc++, libgcc]
+    recommends: [gcc-c++]
+  archlinux:
+    depends: [glibc, gcc-libs]
+    recommends: [gcc]

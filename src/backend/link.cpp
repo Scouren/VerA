@@ -116,6 +116,10 @@ bool isBitcode(std::string_view object) {
 fs::path runtimeDir(const CodegenOptions& options) {
   std::string runtime = options.runtimeDir;
   if (const char* env = std::getenv("VERA_RUNTIME_DIR")) runtime = env;
+  std::error_code none;
+  // An installation works where it lies: bin/vera, lib/vera.
+  const fs::path own = fs::read_symlink("/proc/self/exe", none).parent_path().parent_path() / "lib" / "vera";
+  if (runtime.empty() && fs::exists(own / "libvamsrt.a", none)) runtime = own.string();
 #ifdef VAMS_RUNTIME_DIR
   if (runtime.empty()) runtime = VAMS_RUNTIME_DIR;
 #endif
@@ -263,6 +267,20 @@ bool maskedTernlog(std::string_view elf) {
   return false;
 }
 
+// The C++ library that the run-time libraries were compiled with, if a release brings it along: the system's may be older.
+std::string ownCxx(const CodegenOptions& options) {
+  const fs::path archive = runtimeDir(options) / "libstdc++.a";
+  std::error_code ec;
+  return fs::exists(archive, ec) ? archive.string() : std::string();
+}
+// ... for a library: the system's, as its host has it, and of ours what that lacks.
+std::vector<std::string> libraryCxx(const CodegenOptions& options) {
+  std::vector<std::string> args = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
+  if (const std::string own = ownCxx(options); !own.empty())
+    args.insert(args.end(), {own, "-Wl,--exclude-libs,libstdc++.a"});
+  return args;
+}
+
 // The C++ library of a program: libstdc++.a where the driver has it (half of a short run
 // was the dynamic linker's work for the shared one), of which only the parts in use stay.
 // GCC's Runtime Library Exception 3.1 allows it, with libgcc's unwinder, in any program;
@@ -274,8 +292,9 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
   const Hash256 key =
       Hasher().field("vera-libstdc++-1").field(at.empty() ? options.linker : be::fileIdentity(at)).finish();
   std::vector<std::string> known;
-  std::string archive;
-  if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) {
+  std::string archive = ownCxx(options);
+  if (!archive.empty()) {
+  } else if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1) {
     archive = known[0];
   } else if (TempDir dir; dir.error.empty() &&
                           run({options.linker, "-print-file-name=libstdc++.a"}, dir.path, dir.path / "log") == 0) {
@@ -595,7 +614,7 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
   if (kind == EmitKind::Executable)
     programCxx(plan, options);
   else
-    plan.after = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
+    plan.after = libraryCxx(options);
   if (kind == EmitKind::Executable)
     plan.after.insert(plan.after.end(),
                       {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});  // --device=lib|osdi: dlopen

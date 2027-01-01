@@ -1,7 +1,9 @@
 # Handoff: what is left, and how to build and test step by step
 
-State of December 31, 2026. The zip is a git clone with its history. Branch: `main` (all checks passed). `handoff/` beside the sources holds the research notes the open work rests on, the full gate as a script, and working rules for Claude Code (`handoff/CLAUDE.md`: copy it to
-the top of the checkout to use it).
+State of version 0.30.0, the first release of this program, on `main`. `handoff/` beside the sources holds the research notes the open work rests on, and the full gate as a script.
+
+**A release**: the version in `CMakeLists.txt`, its section in `CHANGELOG.md`, a pull request to `main` (`.github/workflows/ci.yml` runs all checks, builds the packages and installs each of
+them in its own distribution), then the tag `vX.Y.Z` on `main`: `release.yml` runs the same again and publishes. `tools/release/` is what builds the packages, here as there.
 
 ## 1. First build on a new machine
 
@@ -57,8 +59,7 @@ December 30 brought the event queue (steps 1 and 2 of `handoff/event-queue.md`),
 its stages take 15.9 % fewer instructions than before (hierarchy -25.5 %).
 1. **The speed baseline was written anew** (`digital-Release-llvm23.txt`; the owner's yes). One count rose by more than 1 %, `cycles obs-fir:8` +4.5 %: a run of 2010 cycles less one of 10,
    and the short run became cheaper; no cycle costs more. 59 fell, and the 11 of the event queue are held for the first time.
-2. **The device output for the owner's circuit simulator, `--emit=core`** (`docs/core.md`): LLVM IR as text that Zig 0.17.1 compiles. The simulator takes it since December 31, from the branch
-   `vera-cpp` of VerA's repository. **It replaces the device output there was** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
+2. **The device output for the owner's circuit simulator, `--emit=core`** (`docs/core.md`): LLVM IR as text that Zig 0.17.1 compiles. The simulator takes it since December 31. **It replaces the device output there was** (the owner, December 30): the contract library of analog modules (`--emit=shared`, `--emit=lib`,
    `runtime/vams_device.c`) and its GPU images (`--gpu`) go, **but not before the new one has `$strobe` text, `absdelay` and mixed-signal designs** (the owner, December 31). How was settled with
    the simulator's session, in this order: messages by a table and records; delays as unknowns with `$static`; events by `accept`; the digital half. Each needs its draft in `docs/core.md`,
    read by that session, before it is built. `--emit=osdi` stays (the owner).

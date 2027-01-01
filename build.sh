@@ -42,7 +42,7 @@ compile() {
     *.c) compiler="$CC -std=c11 -D_POSIX_C_SOURCE=200809L" ;;
     *) compiler="$CXX -std=c++23" ;;
   esac
-  echo "echo '  $source' && $compiler $OPT -fPIC -pthread -Iinclude -Iruntime -I$out/gen $* -c $source -o $object" >> "$out/jobs"
+  echo "echo '  $source' && $compiler $OPT -ffp-contract=off -fPIC -pthread -Iinclude -Iruntime -I$out/gen $* -c $source -o $object" >> "$out/jobs"
 }
 objects() { for name in "$@"; do echo "$out/obj/$name.o"; done; }
 archive() { rm -f "$out/lib$1.a"; library=$1; shift; ar rcs "$out/lib$library.a" $(objects "$@"); }
@@ -62,7 +62,7 @@ for variant in $variants; do
 done
 
 # Every other file once. Which library it goes into: CMakeLists.txt says what each one is.
-exact="-O2 -ffp-contract=off -fno-math-errno -fno-trapping-math -fvisibility=hidden"   # the math functions: the same bits everywhere
+exact="-O2 -fno-math-errno -fno-trapping-math -fvisibility=hidden"   # the math functions: the same bits everywhere
 sim="" dig="" front="" back=""
 for source in $(find src -name '*.cpp' ! -path src/simd/kernels.cpp | sort); do
   name=$(name_of "$source")

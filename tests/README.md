@@ -141,7 +141,7 @@ finite difference, resistive and reactive parts separately.
 
 Values are compared with a tolerance of 1e-9 relative to the sum of the magnitudes of the
 terms that make them up; NaN equals NaN and an infinity only itself. The LLVM IR tests in
-`tests/backend/llvm_*.va` name x86-64 vector math symbols and expect an x86-64 glibc host.
+`tests/backend/llvm_*.va` name x86-64 vector math symbols and expect an x86-64 glibc host: elsewhere a test with `--target-cpu=x86-64...` is skipped.
 
 **OSDI** (`check: osdi`). The real driver builds `<name>.osdi`, and the OSDI host
 (`tests/host/osdi_host.c`, built as `vera-osdi-host`; `$VERA_OSDI_HOST` overrides the

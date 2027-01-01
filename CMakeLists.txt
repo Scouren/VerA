@@ -29,6 +29,9 @@ if(VAMS_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
   set_source_files_properties(src/backend/link.cpp PROPERTIES COMPILE_DEFINITIONS VAMS_SANITIZE_LINK)
 endif()
+# a * b + c is two operations, rounded twice, on every processor: where the basic instructions have a fused one (64-bit ARM), GCC
+# would use it, and the interpreter, the run-time libraries and the kernels would differ in their last bits.
+add_compile_options(-ffp-contract=off)
 # Toolchain note. The code is C++23 and uses std::expected. GCC 13+ works as is; so does
 # Clang 19+. Clang 17/18 paired with GCC's libstdc++ hides <expected> because it reports
 # an older __cpp_concepts value than libstdc++ asks for, although it implements what is

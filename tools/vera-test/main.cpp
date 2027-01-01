@@ -130,6 +130,10 @@ struct Command {
 
 // One revision of a test.
 Outcome runTest(const Command& cmd, const fs::path& path, const TestSpec& t, const std::string& rev, Totals& totals) {
+#ifndef __x86_64__
+  if (std::ranges::any_of(t.args, [](const std::string& a) { return a.starts_with("--target-cpu=x86-64"); }))
+    return {Outcome::Skip, "    code for an x86-64 processor: this is another one\n"};
+#endif
   const Config& cfg = cmd.cfg;
   std::set<std::string>& used = totals.used;
   int& blessed = totals.blessed;

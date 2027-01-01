@@ -102,6 +102,45 @@ struct AmirModule {
   // and then `ret`. It is run once per card; the main body's `param P` reads the values it
   // set. Strings are handles as in the main body. See docs/analog.md.
   std::vector<AmirModule> setup;
+  // --emit=core (coreOperators): what the simulator says of an instance beside its multiplier, the time and whether that stands still, and what the
+  // module waits for between two points.
+  struct Core {
+    struct Field {
+      std::string name;
+      double standard;  // before the simulator says anything
+    };
+    struct Watch {
+      uint8_t kind, site;  // CoreWatch; 255: all of its kind
+      uint32_t memory;     // the variable
+      double standard;     // where no statement says anything
+    };
+    struct Delay {
+      uint32_t net;          // its output, or kNone32
+      uint32_t then, share;  // the places of its fields
+    };
+    struct Table {      // a noise_table: a white_noise of power 1 stands in its place
+      uint32_t source;  // ... which of the module's noise calls
+      bool log;
+      uint32_t first, count;  // the variables with its knots, frequency and density in turn
+    };
+    std::vector<Table> tables;
+    std::vector<Field> fields;  // from the place kCoreFields on
+    std::vector<Watch> watches;
+    std::vector<Delay> delays;
+    uint32_t jumped = kNone32,
+             fault = kNone32;  // variables: an event has happened; a point that the module gives up at
+    bool knot(uint32_t variable) const {
+      for (const Table& t : tables)
+        if (variable >= t.first && variable < t.first + t.count) return true;
+      return false;
+    }
+    // Whether a variable is for who asks between two evaluations, and nothing that an evaluation leaves.
+    bool asked(uint32_t variable) const {
+      for (const Watch& w : watches)
+        if (w.memory == variable) return true;
+      return knot(variable);
+    }
+  } core;
   // Of a part of a module (ir/observers.h): cfgSimparams of the whole, whose numbers the simulator's table has.
   std::vector<std::string> simparams;
 };
@@ -243,6 +282,29 @@ uint32_t osdiNets(AmirModule& m, const std::function<Symbol(std::string_view)>& 
 // own there, the instance field `$static`: analysis() of that name asks it.
 constexpr std::string_view kStaticField = "$static";
 uint32_t coreNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern);
+// The places of an instance's numbers in a device of --emit=core: the multiplier, the time, whether it stands still; then AmirModule::Core::fields.
+constexpr uint32_t kCoreTime = 1, kCoreStatic = 2, kCoreFields = 3;
+// analysis() of this name: whether an evaluation moves the state (`accept`), so that events happen in it.
+constexpr std::string_view kFiresField = "$fires";
+// vams_core_watch::kind (runtime/vams_core.h).
+enum CoreWatch : uint8_t {
+  kCoreLevel,
+  kCoreTimeTolerance,
+  kCoreValueTolerance,
+  kCoreUntil,
+  kCoreLongest,
+  kCoreDelayed,
+  kCoreDelay
+};
+// Events, $bound_step, transition, slew, absdelay, last_crossing and noise_table in instructions (core_operators.cpp); whether there were any. Before the
+// passes, which make their derivatives. `initial`: `@(initial_step)` and `analog initial`, which are left to the end: most of them
+// go by themselves (coreModule).
+struct CoreOperators {
+  bool initial = false, others = false;
+  bool nets = false;                                       // the output of an absdelay is an unknown of its own
+  std::function<void(const std::string&)> read = nullptr;  // is told the file of a noise_table
+};
+bool coreOperators(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const CoreOperators& which);
 // After it: the operator calls whose small-signal answer OSDI's G + j w C cannot hold, as instructions.
 std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m);
 uint64_t fingerprint(const AmirModule& m);

@@ -242,7 +242,7 @@ void Analyzer::declareParam(NodeId n, const ParamForm& form) {
   }
   paramValues_.push_back(p.value);
   if (ofModule) {
-    if (c_.elementParameters && !p.local && p.isArray() && p.type != Type::String) declareElements(index, elements);
+    if (c_.device && !p.local && p.isArray() && p.type != Type::String) declareElements(index, elements);
     if (wideDefault_.valid()) declareWords(index);
     declare(name, entity, "parameter");
     return;

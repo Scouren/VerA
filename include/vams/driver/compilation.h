@@ -64,6 +64,8 @@ struct Compilation {
   Hir hir;
   Elaboration elab;
   Amir amir;
+  std::vector<std::string>
+      alsoRead;  // files beside the sources that the output was made of: the table of a noise_table
 
   // The nets declared without a discipline that discipline resolution (mixed/connect.cpp) wrote a
   // declaration for: (module name << 32) | net name. Empty for nearly every design.

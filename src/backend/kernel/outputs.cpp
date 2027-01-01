@@ -284,6 +284,18 @@ void KernelEmitter::finish(LLVMBasicBlockRef pass) {
       copy(next, 0, memory, 0, cells);
     if (lenCells_ != 0) copy(next, lenBase_, memLen_, 0, lenCells_);
   }
+  if (x.core &&
+      m.core.fault != kNone32) {  // where `accept` met a $fatal: nobody asks it, so the next evaluation says so
+    const uint32_t cell = m.memory[m.core.fault].first;
+    if (!repeats() && leavesState) {
+      LLVMValueRef fails =
+          LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""),
+                       x.ci32(VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_UNSETTLED), "");
+      storeAt(select(LLVMBuildICmp(b, LLVMIntNE, fails, x.ci32(0), ""), one, loadAt(next, cell)), next, cell);
+    } else if (!leavesState) {
+      effect(select(LLVMBuildFCmp(b, LLVMRealUNE, loadAt(prev, cell), zero, ""), x.ci32(VAMS_STATUS_FATAL), x.ci32(0)));
+    }
+  }
   if (usesCtx_ && (!observes() || std::ranges::any_of(body.insts, [](const ir::Inst& in) {
         return static_cast<AOp>(in.op) == AOp::SysTask;
       })))

@@ -95,7 +95,7 @@ done:
 ; Elements first up to end, a multiple of four of them, at least one.
 define internal i32 @core.four(ptr %chunk, i64 %first, i64 %end, i32 %count, i1 %static) alwaysinline {
 entry:
-  %fields = alloca [3 x <4 x double>], align 32
+  %fields = alloca [${fieldRoom} x <4 x double>], align 32
   %x = alloca [${nodes} x <4 x double>], align 32
   %state = alloca [${cells} x <4 x double>], align 32
   %next = alloca [${cells} x <4 x double>], align 32
@@ -389,7 +389,7 @@ inline constexpr std::string_view kCoreAcceptFour = R"(
 ; Elements first up to end, a multiple of four of them, at least one.
 define internal i32 @core.accept.fours(ptr %chunk, i64 %first, i64 %end) {
 entry:
-  %fields = alloca [3 x <4 x double>], align 32
+  %fields = alloca [${fieldRoom} x <4 x double>], align 32
   %x = alloca [${nodes} x <4 x double>], align 32
   %state = alloca [${cells} x <4 x double>], align 32
   %next = alloca [${cells} x <4 x double>], align 32

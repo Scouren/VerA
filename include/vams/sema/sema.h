@@ -59,7 +59,9 @@ struct SemaContext {
   const std::vector<hier::FlatBus>* flatBuses = nullptr;
   const std::unordered_set<std::string>* benchParams = nullptr;
   bool runs = false;  // this compilation runs the design: the default of a parameter that nothing sets is its value
-  bool elementParameters = false;  // --emit=core: each element of a parameter array is a parameter that a card sets, `c[3]`
+  bool device =
+      false;  // --emit=core: each element of a parameter array is a parameter that a card sets, `c[3]`; and a function that
+              // nobody registered is no 0
 };
 
 void analyzeGlobals(SemaContext& ctx, HGlobals& out);

@@ -1,7 +1,15 @@
-error[VA0636]: no VPI application registered the analog system function `$before`
-  --> tests/backend/core_unknown.va:10:28
+warning[VA0636]: no VPI application registered the analog system task `$resistor`
+  --> tests/backend/core_unknown.va:10:5
    |
-10 |     q = 1e-12 * (V(a, c) - $before(V(a, c)));   //~ ERROR VA0636
+10 |     $resistor(q, V(a, c), 1k);                  //~ WARN VA0636
+   |     ^^^^^^^^^ a user-defined system task (LRM 2.8.3): without an application the call does nothing
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+error[VA0636]: no VPI application registered the analog system function `$before`
+  --> tests/backend/core_unknown.va:11:28
+   |
+11 |     q = 1e-12 * (V(a, c) - $before(V(a, c)));   //~ ERROR VA0636
    |                            ^^^^^^^ a user-defined system function (LRM 2.8.3): without an application its value is 0.0
    |
    = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`

@@ -102,7 +102,6 @@ preference.
 | `hierarchy`, `mixed`, `digital` | VA1304, VA1403, VA0815 | doubtful instances, connections and declarations of analog hierarchies, mixed designs, Verilog |
 | `run` | VA1201 | a warning of a Verilog run, such as a file that cannot be opened |
 | `limit` | VA0909 | a `$limit` that limits nothing in a device of `--emit=core` ([`$limit`](limit.md)) |
-| `timer` | VA0910 | a `timer` that such a device cannot ask for |
 | `osdi-ac` | VA0907 | an operator whose small signal OSDI cannot say |
 | `gpu` | VA0906 | a module that has no kernel for a graphics card |
 | `synth-ignored`, `synth-mismatch`, `synth-latch`, `synth-blackbox` | VA1601 to VA1604 | `--emit=rtlil`: what is left out, where netlist and simulation can differ, a latch, a module without a definition |

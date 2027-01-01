@@ -19,11 +19,11 @@ U8, U16, U32, U64, F64, P = C.c_uint8, C.c_uint16, C.c_uint32, C.c_uint64, C.c_d
 COLUMN = C.POINTER(F64)
 
 
-class Layout(C.Structure):
+class Layout(C.Structure):  # what versions 13 to 15 have in common: the names of the unknowns and what 15 waits for stand behind it
     _fields_ = [("version", U32), ("layout_bytes", U32), ("chunk_bytes", U32), ("name", C.c_char_p), ("unknowns", U8), ("terminals", U8),
                 ("rows", U8), ("sites", U8), ("fields", U8), ("generators", U8), ("omitted_count", U8), ("limits", C.c_bool),
-                ("limits_by_card", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("return_row", U8), ("floating", U64), ("coupling", U64 * 4),
-                ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("outputs", U32), ("stamps", U32), ("prepared", U32),
+                ("copies", C.c_bool), ("constant", C.c_bool), ("reference", U8), ("return_row", U8), ("floating", U64), ("coupling", U64 * 4),
+                ("flows", U64), ("seeds", U64), ("words", U32), ("states", U32), ("bounding", U8 * 3), ("remembers", U8), ("outputs", U32), ("stamps", U32), ("prepared", U32),
                 ("output", C.POINTER(U8 * 3)), ("stamp", C.POINTER(U8 * 3)), ("generator", P), ("omitted", P),
                 ("field_defaults", COLUMN), ("field_names", P), ("state_defaults", COLUMN)]
 
@@ -43,7 +43,7 @@ assert C.sizeof(Layout) == 176 and C.sizeof(Chunk) == 72
 class Library:
     def __init__(self, path, model):
         self.path, lib = path, C.CDLL(path)
-        for self.version in (14, 13):
+        for self.version in (15, 14, 13):
             if hasattr(lib, f"vera_v{self.version}_{model}__layout"):
                 break
         self.lib, self.symbol = lib, lambda name: f"vera_v{self.version}_{model}__{name}"
@@ -59,8 +59,8 @@ class Library:
         self.generators = [Generator.from_address(self.at.generator + k * C.sizeof(Generator)) for k in range(self.at.generators)]
 
     def prepared(self):
-        """The words of a card after `prepare`: what a whole model of version 14 needs; VerA 0.23's cards have no such part."""
-        return self.at.prepared if self.version == 14 and hasattr(self.lib, self.symbol("prepare")) else self.at.words
+        """The words of a card after `prepare`: what a whole model needs from version 14 on; VerA 0.23's cards have no such part."""
+        return self.at.prepared if self.version >= 14 and hasattr(self.lib, self.symbol("prepare")) else self.at.words
 
     def finish(self, card=None):
         """`finish`, then `prepare` where there is one: the status."""

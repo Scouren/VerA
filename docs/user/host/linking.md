@@ -93,7 +93,7 @@ the program and its commands:
   yours with `-target` and `-march` as for C.
 - **`fma`.** The mathematical functions use it. Name a processor that has the
   instruction (`-march=x86-64-v3`), or each one is a call into the C library.
-- **Names.** Every symbol is `vera_v14_<name>__<entry>`, with the name that
+- **Names.** Every symbol is `vera_v15_<name>__<entry>`, with the name that
   `--name` gave. So any number of models goes into one program, and a text of
   another interface version fails at the link.
 - **A card** is `prepared_words` doubles. `initialize` fills it with the

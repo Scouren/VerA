@@ -151,6 +151,7 @@ Options of single outputs:
 | `--osdi-calc=MODE` | `osdi` | `flags` (what the simulator asks for; the default) or `all` |
 | `--name=NAME` | `core` | the model's name in the symbols (default: the module's) |
 | `--values` | `core` | an object with the operating-point values alone |
+| `--messages` | `core` | an object with what the source prints alone: the formats of its `$strobe` and so on, and an entry that gives the numbers |
 | `--shape=FILE` | `core` | a straight-line kernel for the cards of this file |
 | `--gpu=TARGET[:CPU],...` | `shared`, `lib` | put images for graphics cards into the library (VA0906 names a module that cannot have one) |
 

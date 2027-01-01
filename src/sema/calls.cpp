@@ -146,6 +146,7 @@ HExprId Analyzer::unregisteredSystf(NodeId n, Ctx& c, bool asTask) {
       .arg(name)
       .label(asTask ? "a user-defined system task (LRM 2.8.3): without an application the call does nothing"
                     : "a user-defined system function (LRM 2.8.3): without an application its value is 0.0");
+  if (!asTask && c_.device) d.error();
   std::vector<std::string_view> names;
   for (const BuiltinInfo& bi : kBuiltins)
     if (bi.spelling.starts_with("$")) names.push_back(bi.spelling);

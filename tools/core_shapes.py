@@ -74,7 +74,7 @@ class Maker:
         if library is None:
             return None
         lib = C.CDLL(library)
-        admit = getattr(lib, f"vera_v14_{name}__admit")
+        admit = getattr(lib, f"vera_v15_{name}__admit")
         admit.restype = C.c_bool
         line = next(l for l in open(os.path.join(self.folder, name + ".ll"), encoding="utf-8") if l.startswith("; a point:"))
         table = 8 * (self.at.at.words + 1)

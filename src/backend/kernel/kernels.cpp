@@ -736,7 +736,7 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   const NodeTable& table = out.table;
   // A card at which the model calls $fatal or $error by itself is refused by `finish` (emitCheck): no evaluation has to ask again.
   std::optional<AmirModule> asked;
-  if (x.core) {
+  if (x.core && !x.opt.coreMessages) {  // (--messages: what it says then is asked for)
     const std::vector<uint32_t> blockOf = blocksOf(m.body);
     const std::vector<uint8_t> byTheCard = blocksOfTheCard(m);
     std::vector<uint8_t> gone(m.body.insts.size(), 0);
@@ -797,14 +797,15 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     const CfgDeps seen(itsDeps, {}, *part, !slopes);
     KernelEmitter lane(x, *part, seen, &itsTable, Variant::NodesResist, name + suffix, true, nullptr,
                        KernelEmitter::Device::Gpu);
-    lane.plan = plan.count ? &plan : nullptr, lane.whole = &m;
+    lane.plan = plan.count ? &plan : nullptr, lane.whole = &m, lane.fires = four == &out.fourStates || &fn == &out.say;
+    lane.says = &fn == &out.say ? &out.messages : nullptr;
     lane.textDefaults.resize(m.params.size());
     lane.emit();
     fn = lane.fn;
     if (four && lane.error.empty() && cfgGroups(*part, seen, x.opt.skipSysTasks, true)) {
       KernelEmitter group(x, *part, seen, &itsTable, Variant::NodesResist, name + suffix + "_of_four", true, nullptr,
                           KernelEmitter::Device::Batch);
-      group.plan = lane.plan, group.whole = &m, group.leavesState = four == &out.fourStates;
+      group.plan = lane.plan, group.whole = &m, group.leavesState = group.fires = four == &out.fourStates;
       group.textDefaults.resize(m.params.size());
       group.emit();
       *four = group.error.empty()
@@ -823,8 +824,15 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
           !error.empty())
         return std::unexpected(error);
     }
-    auto isState = [](const ir::Inst& in) {
-      return static_cast<AOp>(in.op) == AOp::Store || static_cast<AOp>(in.op) == AOp::SysTask;
+    auto isKnot = [&](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::Store && quiet.core.knot(in.a);
+    };
+    auto isWatch = [&](const ir::Inst& in) {
+      return static_cast<AOp>(in.op) == AOp::Store && quiet.core.asked(in.a) && !quiet.core.knot(in.a);
+    };
+    auto isState = [&](const ir::Inst& in) {
+      return (static_cast<AOp>(in.op) == AOp::Store && !quiet.core.asked(in.a)) ||
+             static_cast<AOp>(in.op) == AOp::SysTask;
     };
     if (std::string error = partOf("_states_lane", out.states, isState, quiet, own, table, &out.fourStates);
         !error.empty())
@@ -835,9 +843,23 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
     };
     if (std::string error = partOf("_values_lane", out.values, isValue, quiet, own, table); !error.empty())
       return std::unexpected(error);
+    for (uint32_t i = 0; x.opt.coreMessages && i < quiet.body.insts.size(); ++i)
+      if (printsText(quiet.body.insts[i])) out.messages.push_back(i);
+    auto isMessage = [&](const ir::Inst& in) {
+      return x.opt.coreMessages && printsText(in);
+    };
+    if (std::string error = partOf("_say_lane", out.say, isMessage, quiet, own, table); !error.empty())
+      return std::unexpected(error);
+    if (std::string error = partOf("_watch_lane", out.watch, isWatch, quiet, own, table); !error.empty())
+      return std::unexpected(error);
+    if (std::string error = partOf("_knots_lane", out.knots, isKnot, quiet, own, table); !error.empty())
+      return std::unexpected(error);
   }
+  // What somebody else asks for is no part of an evaluation.
+  const std::optional<AmirModule> plain = withoutAsked(quiet);
+  const AmirModule& evaluated = plain ? *plain : quiet;
   for (const bool resist : {false, true}) {
-    KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
+    KernelEmitter lane(x, evaluated, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
                        name + (resist ? "_eval_nodes_resist_lane" : "_eval_nodes_lane"), true, nullptr,
                        KernelEmitter::Device::Gpu);
     lane.plan = plan.count ? &plan : nullptr;
@@ -850,8 +872,8 @@ std::expected<GpuLaneKernels, std::string> emitGpuLaneKernels(Unit& x, const Ami
   if (x.core && cfgGroups(quiet, own, x.opt.skipSysTasks, true))
     for (const bool resist : {false, true}) {
       if (resist && bodySize(quiet) > kManySums) break;  // as long to compile as all else, for operating points alone
-      KernelEmitter lane(x, quiet, own, &table, resist ? Variant::NodesResist : Variant::Nodes, name + "_lane_of_four",
-                         true, nullptr, KernelEmitter::Device::Batch);
+      KernelEmitter lane(x, evaluated, own, &table, resist ? Variant::NodesResist : Variant::Nodes,
+                         name + "_lane_of_four", true, nullptr, KernelEmitter::Device::Batch);
       lane.plan = plan.count ? &plan : nullptr;
       lane.leavesState = !out.states;
       lane.textDefaults.resize(m.params.size());

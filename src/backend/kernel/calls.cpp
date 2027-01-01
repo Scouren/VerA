@@ -480,6 +480,7 @@ void KernelEmitter::sysTask(const ir::Inst& in) {
     return;
   }
   std::vector<uint32_t> cells = cellsOf(in);
+  if (says) say(in, cells);
   if (device_) return deviceTask(static_cast<SysTask>(in.a), cells);
   RuntimeTask task = runtimeTask(static_cast<SysTask>(in.a));
   uint32_t what = task.what;

@@ -83,6 +83,7 @@ output (machine code through LLVM; without --emit the input is only checked):
   --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file;
                          with --gpu=nvptx64 or --gpu=amdgcn the kernel's image for a graphics card
   --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their own
+  --messages             --emit=core: what the source prints alone (`messages`, `say`), an object of its own
   -o <file>              output file
   --depfile=<file>       also a rule of make: the output and every file it was made of
   -O0 .. -O3             LLVM optimisation level (default -O2)

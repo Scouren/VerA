@@ -2,7 +2,15 @@
 
 ## Unreleased
 
-- `--emit=core`: the layout names the noise sources that no entry gives (`omitted`).
+**`--emit=core` has interface version 15**
+
+- Events: `cross`, `above`, `timer`, `last_crossing`, `@(initial_step)`, `@(final_step)`, `analog initial` and `$bound_step`. An entry `watch` says what the model waits for, the simulator
+  finds the time, and `accept` lets it happen ([docs/core.md](docs/core.md#events)). `jumped` is the state that says whether something did.
+- `transition`, `slew` and `absdelay`. The waveform that a delay needs is the simulator's: the layout lists the lines (`delays`).
+- `noise_table` and `noise_table_log`: generators of a kind of their own, and the entry `noise_knots`. A table that is not known while the model is compiled is named (`omitted`, VA0911).
+- `--messages` writes what the source prints, as an object of its own: a format for each `$strobe` and its kind, and an entry that gives the numbers. Before, text was dropped.
+- The layout says what each unknown is called, whether one device with a multiplier is many side by side (`copies`, in place of `limits_by_card`), and who reads the state (`remembers`).
+- A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
 
 ## v0.30.1 — 2027-01-01
 

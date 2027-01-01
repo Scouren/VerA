@@ -1,4 +1,4 @@
-/* What a device of `vera --emit=core` exports, interface version 14; docs/core.md says what every entry promises. The
+/* What a device of `vera --emit=core` exports, interface version 15; docs/core.md says what every entry promises. The
  * circuit simulator that reads it has the same in Zig (its docs/model_abi.h is the C face of version 13). Numbers in,
  * numbers out: no entry allocates, prints, reads a file or writes a global; any number of threads may call each. */
 #ifndef VAMS_CORE_H
@@ -11,9 +11,9 @@
 extern "C" {
 #endif
 
-#define VAMS_CORE_VERSION 14u
-/* vera_v14_<model>__<entry>, for instance vera_v14_diode__linearize */
-#define VAMS_CORE_SYMBOL(model, entry) vera_v14_##model##__##entry
+#define VAMS_CORE_VERSION 15u
+/* vera_v15_<model>__<entry>, for instance vera_v15_diode__linearize */
+#define VAMS_CORE_SYMBOL(model, entry) vera_v15_##model##__##entry
 #define VAMS_CORE_NO_ROW 255u
 
 /* what the entries of a card answer */
@@ -39,16 +39,43 @@ typedef struct vams_core_output {
 typedef struct vams_core_stamp {
   uint8_t site, row, minus; /* the charge of `site` enters `row`, negated with `minus` */
 } vams_core_stamp;
+/* How a generator's density goes with the frequency: not at all; as 1 over the frequency to its exponent; through the knots of a table
+ * (`noise_knots`), by straight lines or by straight lines between the logarithms. */
+enum { VAMS_CORE_WHITE = 0, VAMS_CORE_FLICKER = 1, VAMS_CORE_TABLE = 2, VAMS_CORE_TABLE_LOG = 3 };
 typedef struct vams_core_generator {
   const char* name;
-  uint8_t row, return_row, flicker, first; /* first: the first generator of the same source */
+  uint8_t row, return_row, kind, first; /* first: the first generator of the same source */
 } vams_core_generator;
+
+/* What a column of `watch` is (docs/core.md, "Events"). */
+enum {
+  VAMS_CORE_LEVEL =
+      0, /* below 0: not yet. The step has to end where it reaches 0 from below; -infinity: nothing to come */
+  VAMS_CORE_TIME_TOLERANCE = 1,  /* of the level `site`, seconds, */
+  VAMS_CORE_VALUE_TOLERANCE = 2, /* ... of its value; 0: the source names none. No such column: nor does it */
+  VAMS_CORE_UNTIL = 3,           /* the next time at which the model wants a point, after this one; infinity: none */
+  VAMS_CORE_LONGEST = 4,         /* the longest next step; infinity: any */
+  VAMS_CORE_DELAYED = 5,         /* what goes into the delay line `site`, */
+  VAMS_CORE_DELAY = 6            /* ... and for how long, seconds */
+};
+typedef struct vams_core_watch {
+  uint8_t kind, site; /* 255: of no site */
+} vams_core_watch;
+/* A delay line: an unknown y with the row y - $delayed - $ahead * input. Of the two fields the simulator writes what the input was
+ * `delay` ago, as far as accepted points say it, and the share of the present one. */
+typedef struct vams_core_delay {
+  uint8_t unknown, delayed, ahead; /* the two: of field_names */
+  uint8_t input, delay;            /* columns of `watch` */
+} vams_core_delay;
 
 typedef struct vams_core_layout {
   uint32_t version, layout_bytes, chunk_bytes;
   const char* name;
   uint8_t unknown_count, terminal_count, row_count, site_count, field_count, generator_count, omitted_count;
-  uint8_t limits, limits_by_card, constant;
+  uint8_t limits;
+  uint8_t
+      copies; /* 1: one device with an mfactor of m is m devices side by side, their inner unknowns too; 0: the model reads $mfactor */
+  uint8_t constant;
   uint8_t reference;
   uint8_t
       return_row; /* the unknown that most of the source's contributions of a charge name second, I(g, s) <+ ddt(...), before a
@@ -58,6 +85,8 @@ typedef struct vams_core_layout {
   uint64_t flows, seeds;
   uint32_t word_count, state_count;
   uint8_t bounding_states[3];
+  uint8_t
+      remembers; /* 0: no state; 1: no output of `linearize` reads one; 2: charges alone do; 3: a current does, or nobody can say */
   uint32_t linearize_count, q_stamp_count;
   uint32_t
       prepared_words; /* a card after `prepare`: word_count + 1 + what it writes. The word between is the caller's */
@@ -68,7 +97,14 @@ typedef struct vams_core_layout {
   const double* field_defaults;
   const char* const* field_names;
   const double* state_defaults;
+  const char* const* unknown_names;
+  const vams_core_watch* watches;
+  const vams_core_delay* delays;
+  uint32_t
+      jumped; /* the state that is 1 after an `accept` in which an event happened, else 0; VAMS_CORE_NO_STATE: no events */
+  uint8_t watch_count, delay_count;
 } vams_core_layout;
+#define VAMS_CORE_NO_STATE 0xffffffffu
 
 /* Elements first up to end of a batch's columns. */
 typedef struct vams_core_chunk {
@@ -120,6 +156,36 @@ typedef struct vams_core_names {
   uint32_t count;
   const char* const* list;
 } vams_core_names;
+/* --messages, an object of its own as well: what the source prints ($strobe, $display, $write, $monitor, $debug, $info, $warning, $error,
+ * $fatal). `messages`: a statement each. `format`: what it prints as the source has it, every constant string in it already, for the
+ * numbers alone, and every field has its width, but for `%0d` and its kind (no blanks); `%%` is a percent sign, `%m` and `%l` the
+ * instance's name and its cell. `kinds`: per number 0 for a real one, else the bits of the integer (32 for an `integer`), which `%h`, `%o` and
+ * `%b` show of a negative one. A line ends behind each but a $write. */
+enum {
+  VAMS_CORE_DISPLAY = 0,
+  VAMS_CORE_WRITE = 1,
+  VAMS_CORE_STROBE = 2,
+  VAMS_CORE_MONITOR = 3, /* to be printed if its numbers are not what they were */
+  VAMS_CORE_DEBUG = 4,
+  VAMS_CORE_INFO = 5,
+  VAMS_CORE_WARNING = 6,
+  VAMS_CORE_ERROR = 7,
+  VAMS_CORE_FATAL_TEXT = 8
+};
+typedef struct vams_core_message {
+  const char* format;
+  const uint8_t* kinds;
+  uint8_t task, count; /* ... of the numbers */
+  uint8_t first;       /* 1: to be printed at the first accepted point alone. The device does not know which that is */
+} vams_core_message;
+typedef struct vams_core_messages {
+  uint32_t count;
+  const vams_core_message* list;
+} vams_core_messages;
+/* The inputs of `accept`, at a point that is accepted: a record per statement that is reached, in their order, all doubles: the element, the
+ * statement, its numbers. How many doubles there are; more than `room`: the records that did not fit are left out, ask again.
+ * The card needs no `prepare`. */
+typedef uint64_t vams_core_say(const vams_core_chunk* chunk, double* records, uint64_t room);
 typedef uint8_t vams_core_value(const double* card, const char* name, size_t length, double* into);
 typedef uint64_t vams_core_collapse(const double* card, uint8_t* roots);
 /* A kernel's (--shape), beside its layout, its evaluations and dc_pattern. `example`: a finished card it was made for, the
@@ -130,7 +196,12 @@ typedef bool vams_core_admit(const double* card, double* table);
 typedef void vams_core_window(const vams_core_window_args* args, size_t element);
 typedef void vams_core_dc_pattern(const double* card, uint64_t* rows);
 typedef uint32_t vams_core_evaluate(
-    const vams_core_chunk* chunk); /* linearize, linearize_static, seed, limit, accept, noise */
+    const vams_core_chunk*
+        chunk); /* linearize, linearize_static, seed, limit, accept, noise, watch (where watch_count is not 0) */
+/* Of a model with a generator of a table: its knots with this finished card, the frequency and the density of each, ascending, into `pairs`
+ * (or null), and how many knots there are. `noise` gives the factor of all of them. Below the first knot and above the last one their
+ * densities stand; on a stretch with a density of 0 at one end a VAMS_CORE_TABLE_LOG goes in a straight line, too. */
+typedef uint32_t vams_core_noise_knots(const double* card, uint32_t generator, double* pairs);
 
 #ifdef __cplusplus
 }

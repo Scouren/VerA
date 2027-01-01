@@ -159,7 +159,7 @@ to see a call in its context.
 ## The device of `--emit=core`
 
 The core has the same device in another dress. Its tables are one constant,
-`vera_v14_<name>__layout`, a `vams_core_layout`:
+`vera_v15_<name>__layout`, a `vams_core_layout`:
 
 - the unknowns are the same and in the same order, `unknown_count` of them,
   but for the flow of a branch that the card alone switches between a short
@@ -177,9 +177,11 @@ The core has the same device in another dress. Its tables are one constant,
 | `instance_init` | `prepare`, once per card. An instance is only its fields: `mfactor`, and the time where a model reads it |
 | `eval`, and with `VAMS_EVAL_RESIST_ONLY` | `linearize`, `linearize_static` |
 | `update_state` and `state_ctl` | `accept`, which writes the state after a point into columns of yours |
+| `update_state`'s time of an event, `next_breakpoint` | `watch`, before you accept: what the model waits for |
 | `eval` with `VAMS_EVAL_LIMIT` | `limit`, before the evaluation: the point to evaluate at |
 | `collapse` | `collapse` |
-| `noise_psd` | `noise`: a density at 1 Hz and an exponent for each generator |
+| `noise_psd` | `noise`: a density at 1 Hz and an exponent for each generator; `noise_knots` for a table |
+| `display` | `messages` and `say` of the text that `--messages` makes: formats, and the numbers for them |
 
 [Linking](linking.md#the-core-text) has a complete program.
 

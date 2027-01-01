@@ -1,0 +1,8 @@
+// A resistor by its measured points.
+`include "disciplines.vams"
+
+module measured(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ $table_model(V(p, n), "iv.tbl", "1L");
+endmodule

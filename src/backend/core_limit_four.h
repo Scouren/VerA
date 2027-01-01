@@ -314,7 +314,7 @@ define internal void @core.four.rung(ptr %x, ptr %cur, ptr %old, ptr %args, i32 
 ; Elements first up to end, a multiple of four of them, at least one.
 define internal i32 @core.limit.fours(ptr %chunk, i64 %first, i64 %end) {
 entry:
-  %fields = alloca [3 x <4 x double>], align 32
+  %fields = alloca [${fieldRoom} x <4 x double>], align 32
   %nodes = alloca [${nodes} x <4 x double>], align 32
   %state = alloca [${cells} x <4 x double>], align 32
   %next = alloca [${cells} x <4 x double>], align 32

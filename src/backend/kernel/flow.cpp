@@ -300,6 +300,8 @@ void KernelEmitter::beginPass() {
     store(LLVMBuildAnd(b, LLVMBuildLoad2(b, x.i32, effects_, ""), x.ci32(VAMS_STATUS_LIMITED), ""), effects_);
     store(c(INFINITY), bound_);
   }
+  if (says)
+    runtime("core.say", x.voidTy, {env, x.ci32(~0u), LLVMConstNull(x.ptr), x.ci32(0)});  // the pass before said nothing
   for (uint32_t i = 0; i < valSlot_.size(); ++i) {  // the interpreter's cells start at zero every pass
     if (!valSlot_[i]) continue;
     LLVMSetAlignment(LLVMBuildStore(b, valueType(i) == strTy ? stringConstant("") : zero, valSlot_[i]), 8);

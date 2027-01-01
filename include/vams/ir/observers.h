@@ -57,6 +57,8 @@ std::optional<AmirModule> onlyEffects(const AmirModule& m, const std::vector<uin
 
 // The module without the effects `gone`, with its instruction and variable numbers. As it is, if it does not begin with the constant 0.
 AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone);
+// The module without what somebody asks for between two evaluations (AmirModule::Core::asked); nothing where nobody does.
+std::optional<AmirModule> withoutAsked(const AmirModule& m);
 // m with the first argument in place of every $limit (`which`: of these alone), as at a point that was limited before; nothing
 // where m has none.
 std::optional<AmirModule> withoutLimits(const AmirModule& m, const std::vector<uint8_t>* which = nullptr);

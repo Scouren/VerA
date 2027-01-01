@@ -34,28 +34,6 @@
 namespace vams {
 
 namespace {
-// A call of ddx left in the module names its unknown by number: a branch flow's follows the nets. The
-// cells that hold such a number, and the cell with `added` nets more.
-std::vector<uint8_t> unknownCells(const AmirModule& m) {
-  const std::vector<ir::Inst>& insts = m.body.insts;
-  const uint32_t n = static_cast<uint32_t>(insts.size());
-  std::vector<uint8_t> is(n, 0);
-  for (const ir::Inst& in : insts)
-    if (static_cast<AOp>(in.op) == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx && in.b < n &&
-        insts[in.b].b < n)
-      is[insts[in.b].b] = 1;
-  return is;
-}
-uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t b, uint32_t c, uint32_t first,
-                 uint32_t added) {
-  const ir::Inst& cell = old.body.insts[i];
-  if (cell.a >= old.body.insts.size()) return kNone32;
-  const ir::Inst& number = old.body.insts[cell.a];
-  if (static_cast<AOp>(number.op) != AOp::Const || old.consts[number.a] < first) return kNone32;
-  return nb.value(AOp::Arg, cell.type, nb.constant(old.consts[number.a] + added, number.type), b, c,
-                  old.body.origin[i]);
-}
-
 // `held`: what analysis() is asked where the initial condition holds.
 uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const std::string& held) {
   const std::vector<ir::Inst>& insts = m.body.insts;

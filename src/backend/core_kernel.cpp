@@ -202,7 +202,7 @@ class CoreKernel : CoreTables {
                                : b != 255 ? std::pair(b, uint8_t(255))
                                           : std::pair(uint8_t(0), uint8_t(0));
       generators.push_back(std::format("%core.generator {{ {}, i8 {}, i8 {}, i8 {}, i8 {} }}", text(g.name), row, back,
-                                       g.flicker ? 1 : 0, g.first));
+                                       g.kind, g.first));
     }
     table("outputs", arrayOf("[3 x i8]", outputs));
     table("stamps", arrayOf("[3 x i8]", stamps));
@@ -227,20 +227,25 @@ class CoreKernel : CoreTables {
     uint64_t seeds = 0;
     for (uint32_t u = 0; u < place.size(); ++u)
       if (facts.seeds >> u & 1 && place[u] != 255) seeds |= uint64_t(1) << place[u];
+    std::vector<std::string> unknowns;
+    for (uint32_t u = 0; u < n; ++u)
+      unknowns.push_back(text(facts.unknownNames[static_cast<size_t>(std::ranges::find(place, u) - place.begin())]));
+    table("unknownNames", arrayOf("ptr", unknowns));
     std::string counts;
     for (const size_t c : {size_t(n), size_t(k.terminals), k.currents.size(), k.charges.size(), size_t(facts.fields),
-                           generators.size(), size_t(0), size_t(facts.limits), size_t(0), size_t(0),
+                           generators.size(), size_t(0), size_t(facts.limits), size_t(facts.copies), size_t(0),
                            size_t(k.reference), size_t(facts.returnRow == 255 ? 255 : place[facts.returnRow])})
       counts += std::format("{}i8 {}", counts.empty() ? "" : ", ", c);
     tables += std::format(
-        "@{}layout = constant %core.layout {{ i32 {}, i32 176, i32 72, {}, [12 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
+        "@{}layout = constant %core.layout {{ i32 {}, i32 208, i32 72, {}, [12 x i8] [{}], i64 {}, [4 x i64] [i64 {}, "
         "i64 {}, i64 {}, "
-        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
+        "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
         "ptr "
         "@core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
-        "@core.state }}\n",
+        "@core.state, ptr @core.unknownNames, ptr @core.unknownNames, ptr @core.unknownNames, i32 {}, i8 0, i8 0 }}\n",
         values.at("symbol"), VAMS_CORE_VERSION, text(shape.kernel), counts, k.floating, columns[0], rows[0], columns[1],
-        rows[1], seeds, words, k.states.size(), boundingText(bounding), outputs.size(), stamps.size(), words);
+        rows[1], seeds, words, k.states.size(), boundingText(bounding), k.states.empty() ? 0 : facts.remembers,
+        outputs.size(), stamps.size(), words, VAMS_CORE_NO_STATE);
   }
 
   static constexpr std::string_view kCoreNoLimit = "\ndefine i32 @${symbol}limit(ptr %chunk) {\n  ret i32 0\n}\n";
@@ -260,8 +265,19 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
   CoreFacts facts;
   if (const auto whole = makeCore(in, strings, options, host, shape.model, &facts); !whole)
     return std::unexpected(GpuGap{whole.error(), 0});
-  const std::unique_ptr<AmirModule> active = withoutIdleState(*in.analog);
-  const AmirModule& module = active ? *active : *in.analog;
+  // What a model waits for its own entry `watch` says, and its knots `noise_knots`; an event or a delay line would be the kernel's.
+  const AmirModule::Core& waits = in.analog->core;
+  if (waits.jumped != kNone32 || !waits.delays.empty() || waits.fault != kNone32)
+    return std::unexpected(GpuGap{"the model has events or a delay line", 0});
+  std::optional<AmirModule> own = withoutAsked(*in.analog);
+  if (own) {
+    DiagSink scratch(nullptr);
+    PassContext ctx{scratch};
+    runDce(*own, ctx);
+  }
+  const AmirModule& given = own ? *own : *in.analog;
+  const std::unique_ptr<AmirModule> active = withoutIdleState(given);
+  const AmirModule& module = active ? *active : given;
   const std::unique_ptr<AmirModule> charged = withChargePaths(module);
   const AmirModule& m = charged ? *charged : module;
   StraightInput input{.m = m, .cards = {}, .units = shape.units, .simparams = cfgSimparams(m), .carried = facts.cellOf};

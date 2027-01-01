@@ -359,6 +359,14 @@ AmirModule withoutEffects(const AmirModule& m, const std::vector<uint8_t>& gone)
   return part;
 }
 
+std::optional<AmirModule> withoutAsked(const AmirModule& m) {
+  if (m.core.watches.empty() && m.core.tables.empty()) return std::nullopt;
+  std::vector<uint8_t> gone(m.body.insts.size(), 0);
+  for (uint32_t i = 0; i < gone.size(); ++i)
+    if (const ir::Inst& in = m.body.insts[i]; static_cast<AOp>(in.op) == AOp::Store) gone[i] = m.core.asked(in.a);
+  return withoutEffects(m, gone);
+}
+
 std::optional<AmirModule> withoutLimits(const AmirModule& m, const std::vector<uint8_t>* which) {
   std::vector<uint32_t> is(m.body.insts.size());
   bool any = false;

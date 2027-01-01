@@ -102,7 +102,8 @@ examples here use.
 `--run`, and a program made with `--emit=exe`, print these lines themselves.
 That is why the transcripts in this book print. Inside a circuit simulator it
 depends on the output: an OSDI library hands the lines of an accepted point
-to the simulator's log, and a device made with `--emit=core` drops them.
+to the simulator's log, and a device made with `--emit=core` gives its
+simulator the texts and the numbers in an object of their own (`--messages`).
 [The command line](../using/cli.md) describes the outputs.
 
 ## Exercises

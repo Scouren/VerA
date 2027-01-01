@@ -23,6 +23,7 @@
 #include "helpers.h"
 #include "kernel_models.h"
 #include "vams/backend/codegen.h"
+#include "vams/sim/format.h"
 
 using namespace vams;
 namespace fs = std::filesystem;
@@ -79,7 +80,7 @@ struct Core {
 
   template <class T>
   T* entry(const char* what) const {
-    return reinterpret_cast<T*>(dlsym(library, ("vera_v14_" + name + "__" + what).c_str()));
+    return reinterpret_cast<T*>(dlsym(library, ("vera_v15_" + name + "__" + what).c_str()));
   }
   // With `shape`, a file's text, a kernel for it stands in the same library, with `images` its images for graphics cards too
   // (onProcessor); with `values`, options, what --values makes with them.
@@ -307,8 +308,8 @@ TEST(a_core_device_names_the_noise_that_it_leaves_out) {
 module tabled(p, n); inout p, n; electrical p, n;
   analog begin
     I(p, n) <+ V(p, n) + white_noise(1e-20, "thermal");
-    I(p, n) <+ noise_table('{1, 1e-20, 1e3, 1e-22}, "trap");
-    I(p, n) <+ noise_table('{1, 1e-20, 1e3, 1e-22});
+    I(p, n) <+ noise_table("there/is/no/such.file", "trap");
+    I(p, n) <+ noise_table("there/is/no/such.file");
   end
 endmodule)");
   if (!d.at) return;
@@ -756,7 +757,7 @@ TEST(a_core_device_hands_out_its_output_variables) {
   Core d("slope2", source, "", {"--values", "-DINSIDE"});
   if (!d.at) return;
   d.finish();
-  CHECK(!d.valuesText.contains("define i32 @vera_v14_slope2__linearize") && !d.modelText.contains("slope2__values"));
+  CHECK(!d.valuesText.contains("define i32 @vera_v15_slope2__linearize") && !d.modelText.contains("slope2__values"));
   auto symbol = [](const std::string& text) {
     const size_t at = text.find("slope2__card_");
     return at == std::string::npos ? "" : text.substr(at, 29);
@@ -772,7 +773,39 @@ TEST(a_core_device_hands_out_its_output_variables) {
   for (uint32_t k = 0; k < 3; ++k) CHECK(near(given[k], right.at(names->list[k])));
 }
 
-// `@(initial_step)` that sets a variable from the card, and nothing else sets it: every evaluation may. Else the device is refused.
+// A device with its state between accepted points, as a simulator drives it: fields by name.
+struct Run : Core {
+  using Core::Core;
+  std::map<std::string, double> fields;
+  void begin() {
+    finish();
+    state.assign(at->state_defaults, at->state_defaults + at->state_count);
+    for (uint32_t f = 0; f < at->field_count; ++f) fields[at->field_names[f]] = at->field_defaults[f];
+  }
+  std::vector<double> ask(const char* entry, double t, std::vector<double> x, size_t outputs,
+                          uint32_t* flags = nullptr) {
+    fields["$abstime"] = t;
+    for (uint32_t f = 0; f < at->field_count; ++f) x.push_back(fields[at->field_names[f]]);
+    x.insert(x.end(), state.begin(), state.end());
+    return one(entry, x, outputs, flags);
+  }
+  double current(double t, const std::vector<double>& x, uint32_t row = 0, uint32_t* flags = nullptr) {
+    return ask("linearize", t, x, at->linearize_count, flags)[row];
+  }
+  // The point is taken; whether an event happened in it.
+  bool accept(double t, const std::vector<double>& x) {
+    state = ask("accept", t, x, at->state_count);
+    return at->jumped != VAMS_CORE_NO_STATE && state[at->jumped] == 1.0;
+  }
+  double watch(uint8_t kind, double t, const std::vector<double>& x, uint8_t site = 255) {
+    const std::vector<double> all = ask("watch", t, x, at->watch_count);
+    for (uint32_t w = 0; w < at->watch_count; ++w)
+      if (at->watches[w].kind == kind && (site == 255 || at->watches[w].site == site)) return all[w];
+    return NAN;
+  }
+};
+
+// `@(initial_step)` that sets a variable from the card, and nothing else sets it: every evaluation may. Else only the first point.
 TEST(a_core_device_sets_itself_up_at_the_initial_step) {
   Core d("start", R"(module start(a, c); inout a, c; electrical a, c; parameter real g = 2.0; real k, kind;
     analog begin
@@ -781,21 +814,287 @@ TEST(a_core_device_sets_itself_up_at_the_initial_step) {
       I(a, c) <+ (k + kind) * V(a, c);
     end endmodule)");
   if (!d.at) return;
-  CHECK(d.messages.contains("VA0910"));
   CHECK_EQ(int(d.at->state_count), 0);
+  CHECK_EQ(int(d.at->field_count), 2);  // the time, for the timer
+  CHECK_EQ(int(d.at->watch_count), 1);
+  CHECK_EQ(int(d.at->watches[0].kind), int(VAMS_CORE_UNTIL));
+  CHECK_EQ(d.at->jumped, VAMS_CORE_NO_STATE);
   d.finish();
-  CHECK(near(d.one("linearize", {0.5, 0.0, 1.0}, d.at->linearize_count)[0], 5.5));
-  for (const char* other :
-       {"@(initial_step) k = 1.0; k = k + V(a, c); I(a, c) <+ k;",
-        "@(initial_step) k = V(a, c); I(a, c) <+ k * V(a, c);", "@(timer(1n)) k = 1.0; I(a, c) <+ k * V(a, c);"}) {
-    const fs::path source = fs::temp_directory_path() / ("vera-ut-event-" + std::to_string(getpid()) + ".va");
-    std::ofstream(source) << kPrelude << "module other(a, c); inout a, c; electrical a, c; real k; analog begin "
-                          << other << " end endmodule";
-    std::string out, err;
-    CHECK(runCompiler(*parseArgs(std::vector<std::string>{"--color=never", "--emit=core", source.string()}), out,
-                      err) != 0);
-    CHECK(err.contains("VA0908"));
-    fs::remove(source);
+  CHECK(near(d.one("linearize", {0.5, 0.0, 1.0, 0.0}, d.at->linearize_count)[0], 5.5));
+  CHECK(d.one("watch", {0.5, 0.0, 1.0, 0.0}, 1)[0] == 1e-9);
+  CHECK(d.one("watch", {0.5, 0.0, 1.0, 1e-9}, 1)[0] == INFINITY);
+
+  Core block("block",
+             "module block(a, c); inout a, c; electrical a, c; parameter real g = 2.0; real k; analog initial begin "
+             "k = 2 * g; $strobe(\"k is %g\", k); end analog I(a, c) <+ k * V(a, c); endmodule",
+             "", {"--messages"});
+  if (!block.at) return;
+  CHECK_EQ(int(block.at->state_count), 0);
+  CHECK_EQ(int(block.entry<vams_core_messages>("messages")->list[0].first), 1);
+  block.finish();
+  CHECK(near(block.one("linearize", {0.5, 0.0, 1.0}, block.at->linearize_count)[0], 2.0));
+
+  Core other("first", R"(module first(a, c); inout a, c; electrical a, c; real k, n;
+    analog initial n = 3.0;
+    analog begin
+      @(initial_step) k = V(a, c);
+      I(a, c) <+ k * V(a, c) + n;
+    end endmodule)");
+  if (!other.at) return;
+  other.finish();
+  Run counts("once",
+             "module once(a, c); inout a, c; electrical a, c; integer n; analog begin "
+             "@(initial_step) n = n + 1; I(a, c) <+ n; end endmodule");
+  if (!counts.at) return;
+  counts.begin();
+  for (int k = 0; k < 3; ++k) {
+    CHECK_EQ(counts.current(k, {0.0, 0.0}), 1.0);
+    counts.accept(k, {0.0, 0.0});
+  }
+  other.state.assign(other.at->state_defaults, other.at->state_defaults + other.at->state_count);
+  auto at = [&](const char* entry, double v, double t, size_t outputs) {
+    std::vector<double> in{v, 0.0};
+    for (uint32_t f = 0; f < other.at->field_count; ++f)
+      in.push_back(std::string_view(other.at->field_names[f]) == "$abstime" ? t : 1.0);
+    in.insert(in.end(), other.state.begin(), other.state.end());
+    return other.one(entry, in, outputs);
+  };
+  CHECK(near(at("linearize", 2.0, 0.0, other.at->linearize_count)[0],
+             7.0));  // k is V at every iterate of the first point
+  other.state = at("accept", 2.0, 0.0, other.at->state_count);
+  CHECK(near(at("linearize", 5.0, 1e-9, other.at->linearize_count)[0], 13.0));  // ... and stays
+}
+
+TEST(a_core_device_says_where_a_step_has_to_end) {
+  Run d("counts",
+        R"(module counts(in, out); inout in, out; electrical in, out; parameter real vth = 1.0; real q; integer n;
+    analog begin
+      @(initial_step) q = 0.0;
+      @(cross(V(in) - vth, +1, 1n, 1m)) begin q = q + 1.0; n = n + 1; end
+      @(cross(V(in) - vth, 0)) q = q + 100.0;
+      @(timer(2u, 1u)) q = q + 10.0;
+      $bound_step(0.25u);
+      I(out) <+ V(out) - q - 1000.0 * n;
+    end endmodule)");
+  if (!d.at) return;
+  d.begin();
+  CHECK_EQ(int(d.at->remembers), 3);
+  d.fields["$static"] = 1.0;
+  CHECK_EQ(d.current(0.0, {0.0, 0.0}), 0.0);
+  CHECK(!d.accept(0.0, {0.0, 0.0}));
+  d.fields["$static"] = 0.0;
+  // Below the level: by how much; the tolerances that the source names; the timer; the longest step.
+  CHECK(near(d.watch(VAMS_CORE_LEVEL, 0.0, {0.0, 0.0}, 0), -1.0));
+  CHECK_EQ(d.watch(VAMS_CORE_TIME_TOLERANCE, 0.0, {0.0, 0.0}, 0), 1e-9);
+  CHECK_EQ(d.watch(VAMS_CORE_VALUE_TOLERANCE, 0.0, {0.0, 0.0}, 0), 1e-3);
+  CHECK(std::isnan(d.watch(VAMS_CORE_TIME_TOLERANCE, 0.0, {0.0, 0.0}, 1)));
+  CHECK_EQ(d.watch(VAMS_CORE_UNTIL, 0.0, {0.0, 0.0}), 2e-6);
+  CHECK_EQ(d.watch(VAMS_CORE_LONGEST, 0.0, {0.0, 0.0}), 0.25e-6);
+  // Past the level: an iterate does not see the event, the accepted point does, once.
+  CHECK(near(d.watch(VAMS_CORE_LEVEL, 1e-6, {1.5, 0.0}, 0), 0.5));
+  CHECK_EQ(d.current(1e-6, {1.5, 0.0}), 0.0);
+  CHECK(d.accept(1e-6, {1.5, 0.0}));
+  CHECK_EQ(d.current(1e-6, {1.5, 0.0}), -1101.0);
+  CHECK(!d.accept(1e-6, {1.5, 0.0}));
+  CHECK_EQ(d.current(1e-6, {1.5, 0.0}), -1101.0);
+  // On its way down the first has nothing to come, the second has.
+  CHECK_EQ(d.watch(VAMS_CORE_LEVEL, 1e-6, {1.5, 0.0}, 0), -INFINITY);
+  CHECK(near(d.watch(VAMS_CORE_LEVEL, 1e-6, {1.5, 0.0}, 1), -0.5));
+  // A step that was sent to the level and ends a hair short of it fires, and then stands on no side.
+  const double above = 1.0 + 1e-13;
+  CHECK(!d.accept(1.4e-6, {1.2, 0.0}));
+  Run fresh = d;
+  CHECK(!fresh.accept(1.5e-6, {above, 0.0}));
+  d.fields["$landed"] = 2.0;
+  CHECK(d.accept(1.5e-6, {above, 0.0}));
+  d.fields["$landed"] = 0.0;
+  CHECK_EQ(d.current(1.5e-6, {above, 0.0}), -1201.0);
+  CHECK_EQ(d.watch(VAMS_CORE_LEVEL, 1.5e-6, {above, 0.0}, 1), -INFINITY);
+  CHECK(!d.accept(1.6e-6, {0.9, 0.0}));
+  CHECK(near(d.watch(VAMS_CORE_LEVEL, 1.6e-6, {0.9, 0.0}, 1), -0.1));
+  // The timer, and its next time, also where the step ends an ulp short of it.
+  const double close = std::nextafter(2e-6, 0.0);
+  CHECK(d.accept(close, {0.5, 0.0}));
+  CHECK_EQ(d.current(close, {0.5, 0.0}), -1211.0);
+  CHECK(near(d.watch(VAMS_CORE_UNTIL, close, {0.5, 0.0}), 3e-6));
+  CHECK(!d.accept(2.5e-6, {0.5, 0.0}));
+  CHECK(d.accept(4.5e-6, {0.5, 0.0}));  // two times in one step are one event
+  CHECK_EQ(d.current(4.5e-6, {0.5, 0.0}), -1221.0);
+}
+
+TEST(a_core_device_keeps_waveforms) {
+  Run d("waves", R"(module waves(in, out, lim, late); inout in, out, lim, late; electrical in, out, lim, late;
+    parameter real td = 0; real q;
+    analog begin
+      q = V(in) > 0.5 ? 2.0 : 0.0;
+      I(out) <+ V(out) - transition(q, 1n, 2n, 4n);
+      I(lim) <+ V(lim) - slew(V(in), 1e9, -2e9);
+      I(late) <+ V(late) - absdelay(V(in), 3n);
+    end endmodule)");
+  if (!d.at) return;
+  d.begin();
+  CHECK_EQ(int(d.at->unknown_count), 5);
+  CHECK_EQ(std::string(d.at->unknown_names[4]), std::string("absdelay0"));
+  CHECK_EQ(int(d.at->delay_count), 1);
+  const vams_core_delay line = d.at->delays[0];
+  CHECK_EQ(int(line.unknown), 4);
+  auto x = [](double in) {
+    return std::vector<double>{in, 0.0, 0.0, 0.0, 0.0};
+  };
+  auto place = [&](uint8_t unknown) {
+    uint32_t k = 0;
+    while (d.at->outputs[k].plane != VAMS_CORE_F || d.at->outputs[k].row != unknown) ++k;
+    return k;
+  };
+  const uint32_t out = place(1), lim = place(2), row = place(4);
+  d.fields["$static"] = 1.0;
+  CHECK_EQ(d.current(0.0, x(1.0), out), -2.0);  // at rest the output is the input
+  CHECK_EQ(d.current(0.0, x(1.0), row), -1.0);  // ... of the delay line too: $ahead is 1
+  CHECK(!d.accept(0.0, x(0.0)));
+  d.fields["$static"] = 0.0;
+  // The input moves at 1 ns; the ramp goes from 2 ns to 4 ns.
+  CHECK(!d.accept(1e-9, x(1.0)));
+  CHECK(near(d.watch(VAMS_CORE_UNTIL, 1e-9, x(1.0)), 2e-9));
+  CHECK_EQ(d.current(2e-9, x(1.0), out), 0.0);
+  CHECK(near(d.current(3e-9, x(1.0), out), -1.0));
+  CHECK_EQ(d.current(4e-9, x(1.0), out), -2.0);
+  CHECK(!d.accept(2e-9, x(1.0)));
+  CHECK(near(d.watch(VAMS_CORE_UNTIL, 2e-9, x(1.0)), 4e-9));
+  // Back at 2.5 ns: at 3.5 ns the output is at 1.5 and turns; it falls with the slope of the whole way, 2 in 4 ns (LRM 4.5.8).
+  CHECK(!d.accept(2.5e-9, x(0.0)));
+  CHECK(near(d.current(3.5e-9, x(0.0), out), -1.5));
+  CHECK(near(d.current(4.5e-9, x(0.0), out), -1.0));
+  CHECK(near(d.current(6.5e-9, x(0.0), out), 0.0));
+  // The other two: 1 V/ns up from what it was, and the delayed input as the simulator says it, with the present one's share.
+  CHECK_EQ(d.watch(VAMS_CORE_DELAY, 3e-9, x(0.7)), 3e-9);
+  CHECK_EQ(d.watch(VAMS_CORE_DELAYED, 3e-9, x(0.7)), 0.7);
+  d.fields[d.at->field_names[line.delayed]] = 0.25, d.fields[d.at->field_names[line.ahead]] = 0.5;
+  CHECK(near(d.current(3e-9, x(0.7), row), -0.6));
+  Run slow = d;
+  slow.begin(), slow.accept(0.0, x(0.0)), slow.fields["$static"] = 0.0;
+  CHECK(near(slow.current(0.5e-9, x(3.0), lim), -0.5));
+  CHECK(near(slow.current(0.5e-9, x(0.3), lim), -0.3));
+  CHECK(!slow.accept(0.5e-9, x(3.0)));
+  CHECK(near(slow.current(0.75e-9, x(-3.0), lim), 0.0));
+}
+
+TEST(a_core_device_stays_broken_after_a_fault_in_an_event) {
+  Run d("breaks", R"(module breaks(in, out); inout in, out; electrical in, out; real q;
+    analog begin
+      @(cross(V(in) - 1.0, +1)) begin if (V(in) > 5.0) $fatal(1); q = 1.0; end
+      I(out) <+ V(out) - q - transition(V(in), 1.0, 1.0);
+    end endmodule)");
+  if (!d.at) return;
+  auto fails = [&](double t) {
+    uint32_t flags = 0;
+    const double i = d.current(t, {0.0, 0.0}, 0, &flags);
+    return std::isnan(i) && (flags & VAMS_CORE_FATAL) != 0;
+  };
+  for (const bool ramps : {false, true}) {
+    d.begin();
+    d.accept(0.0, {0.0, 0.0});
+    d.fields["$static"] = 0.0;
+    if (ramps) {
+      for (int k = 1; k <= 8; ++k) d.accept(1e-3 * k, {0.01 * k, 0.0});  // eight ramps under way, none has begun
+      CHECK(!fails(9e-3));
+      d.accept(9e-3, {0.09, 0.0});
+    } else {
+      d.accept(1e-3, {6.0, 0.0});
+    }
+    CHECK(fails(1e-2));
+    d.accept(1e-2, {0.0, 0.0});
+    CHECK(fails(2e-2));
+  }
+}
+
+// --values of a model that prints: the lines are those of `vera --run`.
+TEST(a_core_device_says_what_its_source_prints) {
+  Run d("speaks", R"(module speaks(in, out); inout in, out; electrical in, out; integer n; real q;
+    analog initial $info("begins with %s", "100%");
+    analog begin
+      @(cross(V(in) - 1.0)) n = n + 1;
+      for (n = n; q < 2.0; q = q + 1.0) $write("%0d;", n + q);
+      q = 0.0;
+      $strobe("%s: %8.3f and %h of %m", "level", V(in), 255, , n, V(in) > 1.0, "|");
+      $strobe("%d|%-d|%b|%o|%5d|%05d|%X", n, n, n, -n, n - 7, n - 7, n + 30);
+      if (V(in) > 3.0) $fatal(0, "too much: ", V(in));
+      I(out) <+ V(out) - n;
+    end endmodule)",
+        "", {"--messages"});
+  if (!d.at) return;
+  CHECK(!d.modelText.contains("core.say"));
+  const auto* const all = d.entry<vams_core_messages>("messages");
+  auto* const say = d.entry<vams_core_say>("say");
+  CHECK_EQ(all->count, 5u);
+  d.begin();
+  d.fields["$static"] = 0.0;
+  // The lines of some points, an element each.
+  bool begun = false;
+  auto lines = [&](const std::vector<double>& v) {
+    std::vector<std::vector<double>> columns{v, std::vector<double>(v.size(), 0.0)};
+    for (uint32_t f = 0; f < d.at->field_count; ++f) columns.emplace_back(v.size(), d.fields[d.at->field_names[f]]);
+    for (const double s : d.state) columns.emplace_back(v.size(), s);
+    std::vector<const double*> in;
+    for (const auto& c : columns) in.push_back(c.data());
+    const vams_core_chunk chunk{in.data(), nullptr, d.card.data(), 0, v.size(), 1, nullptr, nullptr, nullptr};
+    std::vector<double> records(say(&chunk, nullptr, 0), -7.0);
+    CHECK_EQ(say(&chunk, records.data(), records.size()), records.size());
+    std::string out;
+    for (size_t at = 0; at < records.size();) {
+      const vams_core_message& m = all->list[static_cast<size_t>(records[at + 1])];
+      if (begun && m.first) {
+        at += 2 + m.count;
+        continue;
+      }
+      out += std::format("{}<{}>", records[at], int(m.task)), at += 2;
+      std::vector<FormatArg> args;
+      for (uint32_t k = 0; k < m.count; ++k, ++at)
+        args.push_back(m.kinds[k] ? FormatArg::integer(static_cast<int64_t>(records[at]), m.kinds[k])
+                                  : FormatArg::real(records[at]));
+      formatString(m.format, args, {.hierName = "top"}, out);
+      out += m.task == VAMS_CORE_WRITE ? "" : "\n";
+    }
+    return out;
+  };
+  CHECK_EQ(lines({0.5}),
+           std::string("0<5>begins with 100%\n0<1>0;0<1>1;0<2>level:    0.500 and 000000ff of top           00|\n"
+                       "0<2>          0|0|00000000000000000000000000000000|00000000000|   -7|-0007|0000001E\n"));
+  d.accept(0.0, {0.5, 0.0});
+  d.fields["$abstime"] = 1.0, begun = true;
+  CHECK_EQ(
+      lines({0.5, 4.0}),
+      std::string(
+          "0<1>0;0<1>1;0<2>level:    0.500 and 000000ff of top           00|\n"
+          "0<2>          0|0|00000000000000000000000000000000|00000000000|   -7|-0007|0000001E\n"
+          "1<1>1;1<1>2;1<2>level:    4.000 and 000000ff of top           11|\n"
+          "1<2>          1|1|00000000000000000000000000000001|37777777777|   -6|-0006|0000001F\n1<8>too much: 4\n"));
+}
+
+TEST(a_core_device_gives_a_table_of_noise) {
+  for (const bool log : {false, true}) {
+    const std::string name = log ? "tabled_log" : "tabled_lin";
+    Core d(name,
+           "module " + name + R"((p, n); inout p, n; electrical p, n; parameter real top = 1e3; parameter real s = 2.0;
+    analog begin
+      I(p, n) <+ V(p, n) + white_noise(1e-20, "thermal");
+      I(p, n) <+ s * )" +
+               (log ? "noise_table_log" : "noise_table") + R"(('{top, 1e-22, 1, 1e-20, 10, 4e-21 * top / 1e3}, "trap");
+    end endmodule)");
+    if (!d.at) return;
+    d.finish();
+    CHECK_EQ(int(d.at->omitted_count), 0);
+    CHECK_EQ(int(d.at->generator_count), 2);
+    CHECK_EQ(int(d.at->generators[1].kind), int(log ? VAMS_CORE_TABLE_LOG : VAMS_CORE_TABLE));
+    CHECK_EQ(std::string(d.at->generators[1].name), std::string("trap"));
+    CHECK(near(d.one("noise", {0.0, 0.0, 3.0}, 4)[1], 12.0));  // three devices, the factor squared
+    auto* const knots = d.entry<vams_core_noise_knots>("noise_knots");
+    CHECK_EQ(knots(d.card.data(), 0, nullptr), 0u);
+    CHECK_EQ(knots(d.card.data(), 1, nullptr), 3u);
+    std::vector<double> pairs(6);
+    d.entry<vams_core_set>("set")(d.card.data(), "top", 3, 2e3);
+    d.finish();
+    knots(d.card.data(), 1, pairs.data());
+    CHECK(pairs == (std::vector<double>{1, 1e-20, 10, 4e-21 * 2e3 / 1e3, 2e3, 1e-22}));
   }
 }
 
@@ -1440,7 +1739,7 @@ TEST(a_kernel_by_shape_folds_no_number_that_is_1_by_chance) {
     for (const auto& [name, v] : settings) m.set(name, v);
     m.finish();
     std::vector<double> table(20000);
-    return reinterpret_cast<vams_core_admit*>(dlsym(m.library, "vera_v14_mos_n__admit"))(m.card.data(), table.data());
+    return reinterpret_cast<vams_core_admit*>(dlsym(m.library, "vera_v15_mos_n__admit"))(m.card.data(), table.data());
   };
   CHECK(admit({{"xa", 1.3}, {"xb", 1.3}}));
   CHECK(admit({{"xa", 2.0}, {"xb", 1.3}}));
@@ -1448,7 +1747,7 @@ TEST(a_kernel_by_shape_folds_no_number_that_is_1_by_chance) {
   for (const std::string* text : {&m.modelText, &m.kernelText})
     for (size_t at = 0; (at = text->find("\ndefine ", at)) != std::string::npos; ++at) {
       const std::string line = text->substr(at + 1, text->find('\n', at + 1) - at - 1);
-      CHECK(line.contains("define internal ") || line.contains("@vera_v14_"));
+      CHECK(line.contains("define internal ") || line.contains("@vera_v15_"));
     }
 }
 

@@ -9,7 +9,7 @@ inline constexpr std::string_view kCoreTypes = R"(
 %core.name = type { ptr, i64, i32 }
 %core.parameter = type { double, double, i32 }
 %core.generator = type { ptr, i8, i8, i8, i8 }
-%core.layout = type { i32, i32, i32, ptr, [12 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr }
+%core.layout = type { i32, i32, i32, ptr, [12 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i8, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, i32, i8, i8 }
 %core.chunk = type { ptr, ptr, ptr, i64, i64, i32, ptr, ptr, ptr }
 )";
 
@@ -689,7 +689,7 @@ done:
 define internal i32 @core.linearize(ptr %chunk, i32 %count, i1 %static, i64 %first) alwaysinline {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [3 x double], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -745,7 +745,7 @@ done:
 define internal i32 @core.accept(ptr %chunk, i64 %first) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [3 x double], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -807,7 +807,7 @@ done:
 define i32 @${symbol}noise(ptr %chunk) {
 entry:
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [3 x double], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -894,6 +894,139 @@ done:
 }
 )";
 
+// What the model waits for, of a model that waits for something.
+inline constexpr std::string_view kCoreWatch = R"(
+define i32 @${symbol}watch(ptr %chunk) {
+entry:
+  %env = alloca [${envSize} x i8], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
+  %x = alloca [${nodes} x double], align 8
+  %state = alloca [${cells} x double], align 8
+  %next = alloca [${cells} x double], align 8
+  %out = alloca [${room} x double], align 8
+  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  %outputs.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 1
+  %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
+  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
+  %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
+  %inputs = load ptr, ptr %chunk
+  %columns = load ptr, ptr %outputs.at
+  %card = load ptr, ptr %card.at
+  %first = load i64, ptr %first.at
+  %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  %cache = getelementptr double, ptr %card, i32 ${cache}
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  br label %element
+element:
+  %e = phi i64 [ %first, %entry ], [ %e.next, %stored ]
+  %flags = phi i32 [ 0, %entry ], [ %flags.next, %stored ]
+  %more = icmp ult i64 %e, %end
+  br i1 %more, label %evaluate, label %done
+evaluate:
+  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateWatch}
+  %ended = call i32 @core.flags(i32 %status)
+  %flags.next = or i32 %flags, %ended
+  br label %store
+store:
+  %w = phi i32 [ 0, %evaluate ], [ %w.next, %store ]
+  %cell.at = getelementptr i32, ptr @core.watchCells, i32 %w
+  %cell.number = load i32, ptr %cell.at
+  %value.at = getelementptr double, ptr %next, i32 %cell.number
+  %value = load double, ptr %value.at
+  %column.at = getelementptr ptr, ptr %columns, i32 %w
+  %column = load ptr, ptr %column.at
+  %into = getelementptr double, ptr %column, i64 %e
+  store double %value, ptr %into
+  %w.next = add i32 %w, 1
+  %w.more = icmp ult i32 %w.next, ${watchCount}
+  br i1 %w.more, label %store, label %stored
+stored:
+  %e.next = add i64 %e, 1
+  br label %element
+done:
+  ret i32 %flags
+}
+)";
+
+// The knots of a generator's table, in the order of their frequencies.
+inline constexpr std::string_view kCoreKnots = R"(
+define i32 @${symbol}noise_knots(ptr %card, i32 %generator, ptr %pairs) {
+entry:
+  %env = alloca [${envSize} x i8], align 8
+  %x = alloca [${nodes} x double], align 8
+  %next = alloca [${cells} x double], align 8
+  %out = alloca [${room} x double], align 8
+  %cache = alloca [${cacheRoom} x double], align 8
+  %first.at = getelementptr [2 x i32], ptr @core.tableOf, i32 %generator, i32 0
+  %count.at = getelementptr [2 x i32], ptr @core.tableOf, i32 %generator, i32 1
+  %first = load i32, ptr %first.at
+  %count = load i32, ptr %count.at
+  %none = icmp eq i32 %count, 0
+  %asks = icmp eq ptr %pairs, null
+  %alone = or i1 %none, %asks
+  br i1 %alone, label %done, label %evaluate
+evaluate:
+  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  call void @core.setup(ptr %card, ptr %cache)
+  call void @core.prepare(ptr %env, ptr @core.fieldsAtRest, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  %part.time = fadd double 0.0, 0.0
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %fields = getelementptr double, ptr @core.fieldsAtRest, i32 0
+  %status = ${evaluateKnots}
+  br label %knot
+knot:
+  %k = phi i32 [ 0, %evaluate ], [ %k.next, %placed ]
+  %two = shl i32 %k, 1
+  %f.cell = add i32 %first, %two
+  %p.cell = add i32 %f.cell, 1
+  %f.at = getelementptr double, ptr %next, i32 %f.cell
+  %p.at = getelementptr double, ptr %next, i32 %p.cell
+  %f = load double, ptr %f.at
+  %p = load double, ptr %p.at
+  br label %look
+look:
+  ; those with a higher frequency go one place on
+  %j = phi i32 [ %k, %knot ], [ %j.before, %shift ]
+  %at.start = icmp eq i32 %j, 0
+  br i1 %at.start, label %placed, label %compare
+compare:
+  %j.before = sub i32 %j, 1
+  %before.two = shl i32 %j.before, 1
+  %before.f.at = getelementptr double, ptr %pairs, i32 %before.two
+  %before.f = load double, ptr %before.f.at
+  %higher = fcmp ogt double %before.f, %f
+  br i1 %higher, label %shift, label %placed
+shift:
+  %before.p.at = getelementptr double, ptr %before.f.at, i32 1
+  %before.p = load double, ptr %before.p.at
+  %to.f = getelementptr double, ptr %before.f.at, i32 2
+  %to.p = getelementptr double, ptr %before.f.at, i32 3
+  store double %before.f, ptr %to.f
+  store double %before.p, ptr %to.p
+  br label %look
+placed:
+  %place.two = shl i32 %j, 1
+  %into.f = getelementptr double, ptr %pairs, i32 %place.two
+  %into.p = getelementptr double, ptr %into.f, i32 1
+  store double %f, ptr %into.f
+  store double %p, ptr %into.p
+  %k.next = add i32 %k, 1
+  %more = icmp ult i32 %k.next, %count
+  br i1 %more, label %knot, label %done
+done:
+  ret i32 %count
+}
+)";
+
 // --values: what the model names of itself at a point (its output variables), a text of its own.
 inline constexpr std::string_view kCoreValues = R"(
 ; Only the device made of the same files has the symbol: another one does not link.
@@ -903,7 +1036,7 @@ define i32 @${symbol}values(ptr %chunk) {
 entry:
   %made = load volatile i8, ptr @${cardSymbol}
   %env = alloca [${envSize} x i8], align 8
-  %fields = alloca [3 x double], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
   %x = alloca [${nodes} x double], align 8
   %state = alloca [${cells} x double], align 8
   %next = alloca [${cells} x double], align 8
@@ -968,6 +1101,104 @@ stored:
   br label %element
 done:
   ret i32 %flags
+}
+)";
+
+// --messages: the numbers in its texts at a point, one record a statement, as `accept` sees the point.
+inline constexpr std::string_view kCoreSay = R"(
+; Only the device made of the same files has the symbol: another one does not link.
+@${cardSymbol} = external constant i8
+
+; Behind the environment stand where the records go, for how many numbers there is room, how many there are, how many there were before
+; this element, and its number. %message below 0: the evaluation begins again.
+define internal void @core.say(ptr %env, i32 %message, ptr %numbers, i32 %count) {
+entry:
+  %at.at = getelementptr i8, ptr %env, i64 ${sayAt}
+  %base.at = getelementptr i8, ptr %env, i64 ${sayBase}
+  %again = icmp slt i32 %message, 0
+  br i1 %again, label %restart, label %one
+restart:
+  %base = load i64, ptr %base.at
+  store i64 %base, ptr %at.at
+  ret void
+one:
+  %at = load i64, ptr %at.at
+  %n = zext i32 %count to i64
+  %size = add i64 %n, 2
+  %end = add i64 %at, %size
+  store i64 %end, ptr %at.at
+  %room.at = getelementptr i8, ptr %env, i64 ${sayRoom}
+  %room = load i64, ptr %room.at
+  %fits = icmp ule i64 %end, %room
+  br i1 %fits, label %write, label %done
+write:
+  %records.at = getelementptr i8, ptr %env, i64 ${sayRecords}
+  %records = load ptr, ptr %records.at
+  %to = getelementptr double, ptr %records, i64 %at
+  %element.at = getelementptr i8, ptr %env, i64 ${sayElement}
+  %element = load i64, ptr %element.at
+  %e = uitofp i64 %element to double
+  store double %e, ptr %to
+  %to.which = getelementptr double, ptr %to, i64 1
+  %which = uitofp i32 %message to double
+  store double %which, ptr %to.which
+  %to.numbers = getelementptr double, ptr %to, i64 2
+  %bytes = mul i64 %n, 8
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %to.numbers, ptr align 8 %numbers, i64 %bytes, i1 false)
+  br label %done
+done:
+  ret void
+}
+
+define i64 @${symbol}say(ptr %chunk, ptr %records, i64 %room) {
+entry:
+  %made = load volatile i8, ptr @${cardSymbol}
+  %env = alloca [${sayEnv} x i8], align 8
+  %fields = alloca [${fieldRoom} x double], align 8
+  %x = alloca [${nodes} x double], align 8
+  %state = alloca [${cells} x double], align 8
+  %next = alloca [${cells} x double], align 8
+  %out = alloca [${room} x double], align 8
+  %cache = alloca [${cacheRoom} x double], align 8
+  call void @llvm.memset.p0.i64(ptr align 8 %x, i8 0, i64 ${nodesBytes}, i1 false)
+  %card.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 2
+  %first.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 3
+  %end.at = getelementptr %core.chunk, ptr %chunk, i32 0, i32 4
+  %inputs = load ptr, ptr %chunk
+  %card = load ptr, ptr %card.at
+  %first = load i64, ptr %first.at
+  %end = load i64, ptr %end.at
+  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %state, ptr align 8 @core.cells, i64 ${cellsBytes}, i1 false)
+  call void @core.setup(ptr %card, ptr %cache)
+  call void @core.prepare(ptr %env, ptr %fields, ptr %card, ptr null, ptr null, ptr null, i32 ${analysisDc})
+  %records.at = getelementptr i8, ptr %env, i64 ${sayRecords}
+  %room.at = getelementptr i8, ptr %env, i64 ${sayRoom}
+  %said.at = getelementptr i8, ptr %env, i64 ${sayAt}
+  %base.at = getelementptr i8, ptr %env, i64 ${sayBase}
+  %element.at = getelementptr i8, ptr %env, i64 ${sayElement}
+  store ptr %records, ptr %records.at
+  store i64 %room, ptr %room.at
+  store i64 0, ptr %said.at
+  br label %element
+element:
+  %e = phi i64 [ %first, %entry ], [ %e.next, %evaluate ]
+  %said = load i64, ptr %said.at
+  %more = icmp ult i64 %e, %end
+  br i1 %more, label %evaluate, label %done
+evaluate:
+  store i64 %said, ptr %base.at
+  store i64 %e, ptr %element.at
+  %m = call double @core.gather(ptr %inputs, i64 %e, ptr %x, ptr %state, i32 ${state}, ptr %fields)
+  %part.time.at = getelementptr double, ptr %fields, i32 1
+  %part.time = load double, ptr %part.time.at
+  %part.T.at = getelementptr double, ptr %card, i32 ${temperature}
+  %part.T = load double, ptr %part.T.at
+  %part.conductance = getelementptr double, ptr %out, i32 ${nodes}
+  %status = ${evaluateSay}
+  %e.next = add i64 %e, 1
+  br label %element
+done:
+  ret i64 %said
 }
 )";
 

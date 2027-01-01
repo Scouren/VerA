@@ -147,6 +147,7 @@ class DiagSink {
     Builder& arg(std::string_view s);
     Builder& arg(long long v);
     Builder& arg(double v);
+    Builder& error();                                      // whatever the options make of a warning
     Builder& label(std::string text);                      // text under the primary span
     Builder& secondary(DiagSpan where, std::string text);  // an additional labelled span
     Builder& note(std::string text);

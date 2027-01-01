@@ -42,7 +42,7 @@ A program made without these options contains none of this and refuses `--vpi`; 
 
 ## Limits
 
-* `vpiReset` works in a digital `--run` only. Save and restart never happen, so `vpi_put_data` and `vpi_get_data` refuse.
+* `vpiReset` works in a digital `--run` only. Beside an application `$save` saves nothing and `$restart` is an error, so `vpi_put_data` and `vpi_get_data` refuse.
 * `vpiInterModPath` keeps delays without effect on timing.
 * The startup routines of an application run in the compiler too; an application for which that is wrong is described by `--vpi-systf`.
 * `vpi_get_vlog_info` calls the product `vera`.

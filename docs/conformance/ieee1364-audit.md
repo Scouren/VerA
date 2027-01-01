@@ -53,7 +53,7 @@ before by some interleaving, statement by statement, with every wire updated at 
 | 28 envelopes | every pragma expression, encodings, digests, several key blocks, one-line envelopes, licenses | `ieee1364_envelopes`, `_envelopes_refused` | a block keyword on the line of `begin_protected`, or several expressions spread over directives in another way, was refused (28.1); the frame (`begin`, `end`) of uuencode was taken for clear text; one unknown key_block was an error although another key_block had a key; a digest without keys of its own did not take those of the data; no license could be granted (now `--license-library`) |
 | A grammar | 115 legal forms and 334 illegal ones, clause by clause | `ieee1364_refused` and the rows above | in the rows above |
 | B keywords | with 19.11 | `keywords_across_files` | none |
-| C optional tasks (informative) | all twenty | `ieee1364_annex_c`, `_annex_refused`, `_reset`, `_log`, `tests/vpi/reset_task` | none existed. Now: `$countdrivers`, `$getpattern`, `$list`, `$log`, `$nolog`, `$reset`, `$reset_count`, `$reset_value`, `$scale`, `$scope`, `$showscopes`, `$showvars`, `$sreadmemb`, `$sreadmemh`. `$input`, `$key`, `$nokey`, `$save`, `$incsave` are accepted with a warning and do nothing; `$restart` warns, and is an error when it runs |
+| C optional tasks (informative) | all twenty | `ieee1364_annex_c`, `_annex_refused`, `_reset`, `_log`, `tests/vpi/reset_task` | none existed. Now: `$countdrivers`, `$getpattern`, `$list`, `$log`, `$nolog`, `$reset`, `$reset_count`, `$reset_value`, `$scale`, `$scope`, `$showscopes`, `$showvars`, `$sreadmemb`, `$sreadmemh`. `$save`, `$incsave`, `$restart` (`_save`). `$input`, `$key`, `$nokey` are accepted with a warning and do nothing |
 | D optional directives (informative) | all six | `ieee1364_annex_d`, `_annex_d_refused` | none existed. All work |
 | together | gate netlist, SDF, wire delays, checks and notifiers; UDPs with delays; buses with drivers of several strengths over the hierarchy; a 4 M word memory; files of eight processes | `ieee1364_netlist`, `_buses`, `_udp_delays`, `_many_files`, `_path_net` | those of clause 14 above; an array of primitives with an input of a wrong width was accepted |
 
@@ -75,8 +75,9 @@ Before: IOPATH, PORT, INTERCONNECT, PATHPULSE, SETUP and the like, by port name 
 
 * VPI: delay terminals and devices (26.6.21). No design makes one here, and the suite's own notes call the
   clause unspecified; the delays themselves are read with `vpi_get_delays` and `vpiDelay`.
-* `$save`, `$incsave`, `$restart` (Annex C, informative) have no effect, with a warning; the callbacks of save and restart
-  never happen. `$input`, `$key`, `$nokey` have no effect: see C.
+* `$save`, `$incsave` and `$restart` (Annex C, informative) work for a digital design that runs on its own; beside a VPI application or an
+  analog half a `$save` warns and saves nothing, and the callbacks of save and restart never happen. `$input`, `$key`, `$nokey` have no
+  effect: see C.
 
 What the standard leaves to the simulator, and what VerA does: [standard.md](../standard.md).
 

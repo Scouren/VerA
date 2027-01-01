@@ -15,6 +15,11 @@
   point was limited.
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
 
+**Verilog**
+
+- `$save`, `$incsave` and `$restart` (IEEE 1364-2005 Annex C.8), for `vera --run` and for compiled programs, which read each other's files. A state is the way to it: a restart runs the
+  design again without output up to the `$save`, and takes as long as that took. Before, they were accepted with a warning and did nothing.
+
 ## v0.30.1 — 2027-01-01
 
 **Wrong results, mended**

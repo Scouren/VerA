@@ -24,7 +24,7 @@ Kernel::~Kernel() = default;
 // application took it: a cbError callback ran for it (IEEE 1364-2005 27.33.3).
 void Kernel::runTimeError(uint32_t node, const std::string& what) {
   errorTaken = false;
-  report(Severity::Error, node, what);
+  if (!fio.quiet) report(Severity::Error, node, what);
   if (errorTaken) {
     errorTaken = false;
     return;
@@ -33,7 +33,7 @@ void Kernel::runTimeError(uint32_t node, const std::string& what) {
 }
 
 void Kernel::runTimeWarning(uint32_t node, const std::string& what) {
-  report(Severity::Warning, node, what);
+  if (!fio.quiet) report(Severity::Warning, node, what);
 }
 
 Value Kernel::vpiCallFunction(uint32_t) {
@@ -1668,6 +1668,10 @@ int Kernel::run() {
         "digital run: components entered %llu times, %llu cycles one by one (%llu stopped at an x), %llu in windows\n",
         static_cast<unsigned long long>(cycle.entered), static_cast<unsigned long long>(cycle.single),
         static_cast<unsigned long long>(cycle.stopped), static_cast<unsigned long long>(cycle.windowed));
+  if (replay && !reset.requested) {
+    endReplay();
+    runTimeError(0, "`$restart`: the design has ended before it came to the saved state (IEEE 1364-2005 Annex C.8)");
+  }
   if (finished && !reset.requested) checkMonitors();  // a reset ends $monitor at once (Annex C.7)
   if (vpiOn) vpiEndOfSimulation();
   flushFiles();

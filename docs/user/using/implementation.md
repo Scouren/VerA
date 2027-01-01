@@ -98,6 +98,7 @@ Time 0 is the order that matters most, and the standard leaves it open
 | a second `$monitor` in the same time step | one list is active at a time (§17.1.3) | the later one prints at the end of the step, the earlier one no more |
 | a file for `$readmemb` with something else than numbers | "shall contain only" numbers (§17.2.9) | a run-time error; the words before it are loaded; exit status 3 |
 | `$q_exam` of a statistic that has no value yet | silent (§17.6.5) | 0 |
+| what a saved state is, and a `$restart` of it | "the complete state", no word about its form, open files or the command line (§Annex C.8) | the file says which `$save` of the run it is, its command line and the files it read. A `$restart` runs the design again without output up to that call, which takes as long as it took before; the files it writes are as they were there, and what was appended behind it is cut off. From there on the command line is that of the new run. It is refused if the design or a file that was read has changed |
 | `$finish(7)`, `$reset` that asks for interaction | silent | `$finish(1)` with a warning; the run ends |
 
 ### Names and declarations

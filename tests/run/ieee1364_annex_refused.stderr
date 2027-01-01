@@ -88,33 +88,27 @@ error[VA0806]: invalid call of `$reset`: it takes 0 to 3 argument(s), 4 given (I
 28 |     $reset(1, 2, 3, 4);                       //~ ERROR VA0806
    |     ^^^^^^^^^^^^^^^^^
 
-warning[VA0815]: `$key` has no effect: a batch run reads no commands, so there is no key file (IEEE 1364-2005 Annex C.4)
+error[VA0806]: invalid call of `$save`: it takes 1 argument(s), 0 given (IEEE 1364-2005 clause 17)
   --> tests/run/ieee1364_annex_refused.v:29:5
    |
-29 |     $key;                                     //~ WARN VA0815
+29 |     $save;                                    //~ ERROR VA0806
+   |     ^^^^^
+
+error[VA0806]: invalid call of `$restart`: it takes 1 argument(s), 2 given (IEEE 1364-2005 clause 17)
+  --> tests/run/ieee1364_annex_refused.v:30:5
+   |
+30 |     $restart("a", "b");                       //~ ERROR VA0806
+   |     ^^^^^^^^^^^^^^^^^
+
+warning[VA0815]: `$key` has no effect: a batch run reads no commands, so there is no key file (IEEE 1364-2005 Annex C.4)
+  --> tests/run/ieee1364_annex_refused.v:31:5
+   |
+31 |     $key;                                     //~ WARN VA0815
    |     ^^^^
 
 warning[VA0815]: `$input` has no effect: a batch run reads no commands (IEEE 1364-2005 Annex C.3)
-  --> tests/run/ieee1364_annex_refused.v:30:5
-   |
-30 |     $input("commands");                       //~ WARN VA0815
-   |     ^^^^^^^^^^^^^^^^^
-
-warning[VA0815]: `$save` has no effect: this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)
-  --> tests/run/ieee1364_annex_refused.v:31:5
-   |
-31 |     $save("state");                           //~ WARN VA0815
-   |     ^^^^^^^^^^^^^
-
-warning[VA0815]: `$incsave` has no effect: this simulator does not save the state of a run (IEEE 1364-2005 Annex C.8)
   --> tests/run/ieee1364_annex_refused.v:32:5
    |
-32 |     $incsave("state");                        //~ WARN VA0815
-   |     ^^^^^^^^^^^^^^^^
-
-warning[VA0815]: `$restart` is not supported: there is no saved state to load; the run ends with an error if it gets here (IEEE 1364-2005 Annex C.8)
-  --> tests/run/ieee1364_annex_refused.v:33:5
-   |
-33 |     $restart("state");                        //~ WARN VA0815
-   |     ^^^^^^^^^^^^^^^^
+32 |     $input("commands");                       //~ WARN VA0815
+   |     ^^^^^^^^^^^^^^^^^
 

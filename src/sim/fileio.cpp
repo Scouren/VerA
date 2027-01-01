@@ -2,6 +2,7 @@
 #include "vams/sim/fileio.h"
 #include "vams/sim/transcript.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -11,20 +12,33 @@
 namespace vams::sim {
 
 std::string FileTable::resolve(const std::string& name, bool forRead) const {
-  if (name.empty() || name[0] == '/') return name;
-  std::string path = workDir.empty() ? name : workDir + "/" + name;
-  if (forRead && !sourceDir.empty()) {
-    if (std::FILE* probe = std::fopen(path.c_str(), "rb")) {
+  std::string path = workDir.empty() || name.empty() || name[0] == '/' ? name : workDir + "/" + name;
+  if (forRead && !sourceDir.empty() && !name.empty() && name[0] != '/') {
+    if (std::FILE* probe = std::fopen(path.c_str(), "rb"))
       std::fclose(probe);
-      return path;
-    }
-    return sourceDir + "/" + name;
+    else
+      path = sourceDir + "/" + name;
   }
+  if (forRead && !name.empty() && std::ranges::find(inputs, path) == inputs.end()) inputs.push_back(path);
   return path;
 }
 
 bool FileTable::opened(File& f) {
-  if (std::exchange(f.pending, false)) f.f = std::fopen(resolve(f.name, f.type[0] == 'r').c_str(), f.type.c_str());
+  if (std::exchange(f.pending, false)) {
+    const std::string path = resolve(f.name, f.type[0] == 'r');
+    if (f.type[0] != 'r' || f.type.contains('+')) outputs.push_back(path);
+    if (f.type[0] == 'a') {
+      std::error_code none;
+      uint64_t size = std::filesystem::file_size(path, none);
+      if (none) size = 0;
+      if (!cutTo.empty()) {
+        if (cutTo.front().second < size) std::filesystem::resize_file(path, size = cutTo.front().second, none);
+        cutTo.erase(cutTo.begin());
+      }
+      appended.emplace_back(path, size);
+    }
+    f.f = std::fopen(path.c_str(), f.type.c_str());
+  }
   return f.f != nullptr;
 }
 FileTable::File* FileTable::find(uint32_t fd) {
@@ -191,13 +205,21 @@ void FileTable::takeLog(FileTable& other) {
   logging = std::exchange(other.logging, false);
 }
 
+void FileTable::takeRun(FileTable& other) {
+  takeLog(other);
+  quiet = other.quiet, usedStdin_ = other.usedStdin_;
+  inputs = std::move(other.inputs), outputs = std::move(other.outputs);
+  appended = std::move(other.appended), cutTo = std::move(other.cutTo);
+}
+
 void FileTable::write(uint32_t fd, std::string_view text) {
   if (fd & kFdBit) {
     uint32_t n = fd & ~kFdBit;
     if (n == 1) {
-      if (toStdout) toStdout(text);
+      if (toStdout && !quiet) toStdout(text);
       toLog(text);
     } else if (n == 2) {
+      if (quiet) return;
       flushTranscript();
       std::fwrite(text.data(), 1, text.size(), stderr);
     } else if (File* f = find(fd)) {
@@ -205,7 +227,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     }
     return;
   }
-  if ((fd & 1u) && toStdout) toStdout(text);
+  if ((fd & 1u) && toStdout && !quiet) toStdout(text);
   if (fd & 1u) toLog(text);
   if (vpiChannels && (fd & 2u)) flushTranscript(), std::fwrite(text.data(), 1, text.size(), stderr);
   if (vpiChannels && (fd & 4u) && !(logging && (fd & 1u))) {

@@ -26,10 +26,9 @@ module top;
     $sreadmemb(m, 0, , "1");                  //~ ERROR VA0806
     $sreadmemh(m, 0, 1);                      //~ ERROR VA0806
     $reset(1, 2, 3, 4);                       //~ ERROR VA0806
+    $save;                                    //~ ERROR VA0806
+    $restart("a", "b");                       //~ ERROR VA0806
     $key;                                     //~ WARN VA0815
     $input("commands");                       //~ WARN VA0815
-    $save("state");                           //~ WARN VA0815
-    $incsave("state");                        //~ WARN VA0815
-    $restart("state");                        //~ WARN VA0815
   end
 endmodule

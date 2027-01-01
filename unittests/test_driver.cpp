@@ -154,6 +154,46 @@ TEST(options_that_do_not_fit_the_inputs_are_refused) {
            2);
 }
 
+// $save, and $restart in another run: what was before the $save went by the first one's command line, what is behind it goes by this one's.
+TEST(a_run_is_saved_and_goes_on_in_another_one) {
+  const std::string at = (std::filesystem::temp_directory_path() / ("vera_save_" + std::to_string(getpid()))).string(),
+                    words = at + ".hex", state = at + ".state";
+  const std::string source = R"(module m;
+  integer k = 0; reg [7:0] memory[0:1];
+  always #10 k = k + memory[$reset_count];
+  initial begin
+    if ($test$plusargs("resume")) $restart(")" +
+                             state + R"(");
+    if ($test$plusargs("fast")) k = 100;
+    $readmemh(")" + words + R"(", memory);
+    #25 if ($reset_count == 0) $reset(1);
+    #30 $display("before %0d", k);
+    $save(")" + state + R"(");
+    $display("%0t k %0d resets %0d fast %0d resume %0d", $time, k, $reset_count, $test$plusargs("fast"), $test$plusargs("resume"));
+    #10 $finish(0);
+  end
+endmodule
+)";
+  std::ofstream(words) << "01 02\n";
+  std::string out, err;
+  CHECK_EQ(run({"--run", "+fast", "m.v"}, source, &out, &err), 0);
+  CHECK_EQ(out, std::string("before 110\n55 k 110 resets 1 fast 1 resume 0\n"));
+  out.clear();
+  CHECK_EQ(run({"--run", "+resume", "m.v"}, source, &out, &err), 0);
+  CHECK_EQ(out, std::string("55 k 110 resets 1 fast 0 resume 1\n"));
+  std::ofstream(words) << "01 03\n";
+  out.clear(), err.clear();
+  CHECK_EQ(run({"--run", "+resume", "m.v"}, source, &out, &err), 3);
+  CHECK(out.empty() && err.contains("has changed since"));
+  CHECK_EQ(run({"--run", "+resume", "m.v"}, "module m; integer other; initial $restart(\"" + state + "\"); endmodule\n",
+               &out, &err),
+           3);
+  CHECK(err.contains("another design"));
+  CHECK_EQ(run({"--run", "m.v"}, "module m; initial $restart(\"" + words + "\"); endmodule\n", &out, &err), 3);
+  CHECK(err.contains("no state that"));
+  std::filesystem::remove(words), std::filesystem::remove(state);
+}
+
 TEST(explain_and_help) {
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--explain", "VA0310"}), out, err), 0);

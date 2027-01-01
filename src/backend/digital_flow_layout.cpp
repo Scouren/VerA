@@ -125,6 +125,14 @@ void Flow::findShared() {
     ++it;
   }
   const std::vector<uint32_t> chosen(kept1.begin(), kept1.end());
+  auto putFirst = [&](std::vector<Part> logic) {
+    numLogic = static_cast<uint32_t>(logic.size());
+    madeBy.assign(k.plan.units.size(), kNone32);
+    for (uint32_t i = 0; i < numLogic; ++i)
+      for (uint32_t u : logic[i].units) madeBy[u] = i;
+    parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+  };
+  if (!wholes.empty()) return putFirst(logicOfWholes(chosen, lookBelow));
   // Single bits that hang on registers alone come first, together by the clocks of those: 64 of
   // them are a word, and most of the time it is what it was (logicFunction).
   std::map<uint32_t, uint32_t> writer;  // variable -> the groups that write it
@@ -186,8 +194,7 @@ void Flow::findShared() {
     logic.back().cost += unitCost(u) + 1;
     logic.back().open = open;
   }
-  numLogic = static_cast<uint32_t>(logic.size());
-  parts.insert(parts.begin(), std::make_move_iterator(logic.begin()), std::make_move_iterator(logic.end()));
+  putFirst(std::move(logic));
 }
 
 // `always @* if (clk) q = ...`: the clock, if it is one bit, and which way.
@@ -390,6 +397,14 @@ void Flow::layout() {
   std::vector<std::vector<uint32_t>> registersOf(parts.size() + 1);  // per part, and what nobody writes
   for (uint32_t r = 0; r < nr; ++r)
     if (d.cls[c.refs[r].obj] == Class::State && c.refs[r].elem != kNone32) registersOf[writer[r]].push_back(r);
+  for (const Twins& t : twins)  // equal parts have them in the same order
+    for (uint32_t m = 0; m < t.members.size(); ++m) {
+      std::vector<uint32_t>& mine = registersOf[t.members[m]];
+      const std::set<uint32_t> all(mine.begin(), mine.end());
+      mine.clear();
+      for (uint32_t r : t.refs[m])
+        if (all.contains(r)) mine.push_back(r);
+    }
   for (uint32_t p = 0; p <= nobody; ++p) {
     const bool changes = p != nobody;
     if (changes) parts[p].from = at;
@@ -422,7 +437,8 @@ void Flow::layout() {
     return static_cast<uint32_t>(was);
   };
   uint32_t wireBytes = 0;
-  for (uint32_t p = 0; p < numLogic; ++p)
+  for (uint32_t p = 0; p < numLogic; ++p) {
+    if (!twins.empty()) wireBytes = (wireBytes + 7) / 8 * 8;
     for (uint32_t u : parts[p].units)
       for (const Driver& x1 : given(u)) {
         const uint32_t size = cellBytes(x1.width), align = std::min(8u, size);
@@ -430,6 +446,7 @@ void Flow::layout() {
         wires[u].push_back(static_cast<uint32_t>(end) + wireBytes);
         wireBytes += size;
       }
+  }
   wirePlanes = (wireBytes + 63) / 64 * 64;
   room(2 * uint64_t(wirePlanes));
   for (auto& [u, at1] : wires) {
@@ -788,11 +805,13 @@ void Flow::arrange() {
     Part& p = parts[i];
     for (uint32_t r : p.regs)
       if (latest[r] > p.place) p.shadows.push_back(r);
-    if (!p.shadows.empty()) p.shadowAt = more(2 * span(p), 64);
   }
   for (uint32_t m = 0; m < mems.size(); ++m)
     for (uint32_t w : memWriters[m])
       if (memWriters[m].size() > 1 || memLatest[m] > parts[numLogic + w].place) parts[numLogic + w].late.insert(m);
+  shareShadows();
+  for (uint32_t i = numLogic; i < parts.size(); ++i)
+    if (Part& p = parts[i]; !p.shadows.empty()) p.shadowAt = more(2 * span(p), 64);
 }
 
 }  // namespace vams::be::cyc

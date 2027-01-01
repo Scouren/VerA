@@ -65,6 +65,12 @@ An executable takes the run's options itself. `./model --param r=2000` or
 `./model --tolerance=reltol=1e-4` runs an analog testbench again with another
 value, and a compiled Verilog design takes `+plusargs`.
 
+A compiled Verilog design runs on one thread. `VERA_DIG_THREADS=8 ./design`
+lets eight share its work. That helps where the design falls into parts that
+know nothing of one another, such as several processors, and the testbench lets
+the clock run for many cycles without looking at them. A bench that reads an
+output after every cycle gains nothing. The results are the same.
+
 ## Source options
 
 | Option | Meaning |

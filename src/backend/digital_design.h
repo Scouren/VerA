@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <string>
@@ -116,14 +117,28 @@ struct Design {
   bool latch(uint32_t u) const { return p.keep(u) == Plan::Keep::Latch || listed(u); }
   bool listed(uint32_t u) const { return p.keep(u) == Plan::Keep::Listed; }
   bool sticks(uint32_t u) const { return latch(u) || (settles && u < p.loops.size() && p.loops[u]); }
-  // What wakes a unit of the logic.
+  // What wakes a unit of the logic: each object once. Found at the first call: every part asks for all of the logic below it.
+  const std::vector<uint32_t>& inputsOf(uint32_t u) const {
+    if (inputs_.empty()) inputs_.resize(p.units.size());
+    std::optional<std::vector<uint32_t>>& is = inputs_[u];
+    if (is) return *is;
+    is.emplace();
+    std::set<uint32_t> had;
+    auto add = [&](uint32_t o) {
+      if (had.insert(k.rep(o)).second) is->push_back(k.rep(o));
+    };
+    const Plan::Unit& un = p.units[u];
+    if (!un.proc) {
+      eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { add(o); }, [](const Expr&) {});
+    } else {
+      for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
+        for (uint32_t o : ds) add(o);
+    }
+    return *is;
+  }
   template <class Fn>
   void eachInput(uint32_t u, Fn&& fn) const {
-    const Plan::Unit& un = p.units[u];
-    if (!un.proc)
-      return eachRead(k, k.assigns[un.id].expr, [&](uint32_t o, uint32_t) { fn(k.rep(o)); }, [](const Expr&) {});
-    for (const std::vector<uint32_t>& ds : k.eventControls[k.codes[k.processes[un.id].first].ins[0].a].deps)
-      for (uint32_t o : ds) fn(k.rep(o));
+    for (uint32_t o : inputsOf(u)) fn(o);
   }
   // ... and what it reads without waiting for it (Keep::Listed; of any such unit: a few too many).
   template <class Fn>
@@ -179,8 +194,11 @@ struct Design {
     }
     return reads_[e] == Reads::Something;
   }
+  // Constants whose value is another one in each of several equal parts (Flow::Twins): while the function of all of them is made, nobody
+  // knows it.
+  std::set<uint32_t> loose;
   bool constant(uint32_t e, int64_t& v) const {
-    if (reads(e)) return false;
+    if (reads(e) || loose.contains(e)) return false;
     elab::I128 i = 0;
     if (!const_cast<Kernel&>(k).evalIndex(e, i) || i > INT32_MAX || i < INT32_MIN) {
       v = INT64_MIN;  // no such element
@@ -192,7 +210,7 @@ struct Design {
   // The value of an expression that reads nothing and has no x or z bit.
   bool value(uint32_t e, uint64_t& v) const {
     const Expr& x = k.exprs[e];
-    if (x.isReal() || x.width > 64) return false;
+    if (x.isReal() || x.width > 64 || loose.contains(e)) return false;
     if (x.op != EOp::Const && reads(e)) return false;
     LogicVec r = x.op == EOp::Const ? k.consts[x.a] : const_cast<Kernel&>(k).evalVec(e);
     if (r.hasUnknown()) return false;
@@ -426,6 +444,7 @@ struct Design {
  private:
   enum class Reads : uint8_t { NotAsked, Nothing, Something };
   mutable std::vector<Reads> reads_;          // per expression
+  mutable std::vector<std::optional<std::vector<uint32_t>>> inputs_;  // per unit: inputsOf
   std::vector<std::vector<uint64_t>> woken_;  // per group: wokenIn, all of them made at the first call
   std::map<uint32_t, std::vector<std::vector<uint32_t>>> driversAt_;  // driversOf; empty: a process drives it
 };
@@ -440,6 +459,8 @@ struct Shape {
   std::vector<Ref> refs;
   std::map<Ref, uint32_t> refN;
   std::vector<uint64_t> consts;
+  std::vector<uint8_t>
+      plain;  // per constant: it is a value and nothing else, wherever it stands (no index, count or label)
   std::map<uint32_t, uint32_t> constN, exprN, unitN;
   uint32_t groups = 0;
   uint32_t ownRefs = kNone32;  // refs from here on: views alone read them
@@ -452,6 +473,10 @@ struct Shape {
       code(d.codeOf(pi));
     }
   }
+  // A part of a component: its units with a place in the state (`closed`) are read there, not evaluated.
+  const std::vector<uint8_t>* closed = nullptr;
+  std::vector<uint32_t> units;  // `closed`: all that it comes to, in the order of `unitN`
+  Shape(Design& design, const std::vector<uint8_t>* places) : d(design), k(design.k), closed(places) {}
   void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
   void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
 
@@ -491,20 +516,29 @@ struct Shape {
       auto [it, isNew] = unitN.try_emplace(u, static_cast<uint32_t>(unitN.size()));
       u32(0xFFFF0010u), u32(it->second);
       if (!isNew) continue;
-      const Plan::Unit& unit = k.plan.units[u];
-      if (unit.proc) {
-        code(d.codeOf(unit.id));
-        for (const EventItem& i : d.itemsOf(unit.id))
-          if (d.listed(u)) expr(i.expr);
+      if (closed) units.push_back(u);
+      if (closed && (*closed)[u]) {
+        u32(0xFFFF0015u);
+        for (const Driver& r : d.drivenBy(u)) ref(k.rep(r.obj), r.elem), u32(static_cast<uint32_t>(r.lo)), u32(r.width);
         continue;
       }
-      const ContAssign& a = k.assigns[unit.id];
-      u32(k.lvals[a.lval].width);
-      for (uint32_t x : a.drivers)
-        ref(k.rep(k.drivers[x].obj), k.drivers[x].elem), u32(static_cast<uint32_t>(k.drivers[x].lo)),
-            u32(k.drivers[x].width);
-      expr(a.expr);
+      body(u);
     }
+  }
+  void body(uint32_t u) {  // of a unit
+    const Plan::Unit& unit = k.plan.units[u];
+    if (unit.proc) {
+      code(d.codeOf(unit.id));
+      for (const EventItem& i : d.itemsOf(unit.id))
+        if (d.listed(u)) expr(i.expr);
+      return;
+    }
+    const ContAssign& a = k.assigns[unit.id];
+    u32(k.lvals[a.lval].width);
+    for (uint32_t x : a.drivers)
+      ref(k.rep(k.drivers[x].obj), k.drivers[x].elem), u32(static_cast<uint32_t>(k.drivers[x].lo)),
+          u32(k.drivers[x].width);
+    expr(a.expr, true);
   }
   // The groups that write a memory which others of them write too.
   uint32_t ordered() const {
@@ -537,9 +571,9 @@ struct Shape {
     else
       ref(o, elem);
   }
-  void list(uint32_t at) {
+  void list(uint32_t at, bool value = false) {
     u32(k.extra[at]);
-    for (uint32_t i = 0; i < k.extra[at]; ++i) expr(k.extra[at + 1 + i]);
+    for (uint32_t i = 0; i < k.extra[at]; ++i) expr(k.extra[at + 1 + i], value);
   }
   void dim(uint32_t at) {
     for (uint32_t i = 0; i < 4; ++i) u32(k.extra[at + i]);
@@ -552,9 +586,12 @@ struct Shape {
     o = k.rep(e.a);
     return d.element(o, e.b, elem) && elem < k.objects[o].count;
   }
-  void expr(uint32_t id) {
+  void expr(uint32_t id, bool value = false) {  // value: a constant here is nothing but that (`plain`)
     auto [it, isNew] = exprN.try_emplace(id, static_cast<uint32_t>(exprN.size()));
-    if (!isNew) return u32(it->second);
+    if (!isNew) {
+      if (auto was = constN.find(id); was != constN.end() && !value) plain[was->second] = 0;
+      return u32(it->second);
+    }
     const Expr& e = k.exprs[id];
     u32(0xFFFF0002u);
     u32(e.width);
@@ -562,7 +599,7 @@ struct Shape {
     if (d.value(id, known)) {  // a constant expression: its value may differ
       u32(0xFFFF0012u);
       constN[id] = static_cast<uint32_t>(consts.size());
-      consts.push_back(known);
+      consts.push_back(known), plain.push_back(value);
       return;
     }
     u32(static_cast<uint32_t>(e.op) | uint32_t(e.flags) << 8);
@@ -602,8 +639,8 @@ struct Shape {
         return expr(e.a), expr(e.b);
       }
       case EOp::IdxPartSel: return dim(e.c), u32(k.extra[e.c + 4]), expr(e.a), expr(e.b);
-      case EOp::Resolve: u32(e.c); [[fallthrough]];
-      case EOp::Concat: return list(e.a);
+      case EOp::Resolve: return u32(e.c), list(e.a);
+      case EOp::Concat: return list(e.a, true);
       case EOp::SysCall: return u32(e.a), list(e.b);
       case EOp::Repl: return u32(e.a), expr(e.b);
       case EOp::Neg:
@@ -616,8 +653,16 @@ struct Shape {
       case EOp::RedXor:
       case EOp::RedXnor:
       case EOp::Resize: return expr(e.a);
-      case EOp::Cond: return expr(e.a), expr(e.b), expr(e.c);
-      default: return u32(e.c), expr(e.a), expr(e.b);
+      case EOp::Cond: return expr(e.a), expr(e.b, true), expr(e.c, true);
+      case EOp::Mul:
+      case EOp::Div:
+      case EOp::Mod:
+      case EOp::Pow: return u32(e.c), expr(e.a), expr(e.b);
+      case EOp::Shl:
+      case EOp::Shr:
+      case EOp::AShl:
+      case EOp::AShr: return u32(e.c), expr(e.a, true), expr(e.b);
+      default: return u32(e.c), expr(e.a, true), expr(e.b, true);
     }
   }
   void lval(uint32_t id) {
@@ -657,7 +702,7 @@ struct Shape {
       u32(static_cast<uint32_t>(in.op) | uint32_t(in.flags) << 8);
       switch (in.op) {
         case SOp::Assign:
-        case SOp::AssignNB: lval(in.a), expr(in.b); break;
+        case SOp::AssignNB: lval(in.a), expr(in.b, true); break;
         case SOp::Jump: u32(in.a); break;
         case SOp::JumpIfNot: u32(in.a), expr(in.b); break;
         case SOp::Case: {

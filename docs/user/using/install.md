@@ -23,7 +23,7 @@ download against the release's checksums, and links `vera` into
 `~/.local/bin`. A version after `sh -s --` installs that one:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh -s -- 0.30.0
+curl -fsSL https://raw.githubusercontent.com/Scouren/VerA/main/tools/install.sh | sh -s -- 0.30.1
 ```
 
 Versions stand side by side in `~/.local/share/vera`, and the link names the
@@ -36,13 +36,13 @@ Each [release](https://github.com/Scouren/VerA/releases) has packages for both
 processors (`arm64` and `aarch64` beside the names below):
 
 ```sh
-sudo apt install ./vera_0.30.0-1_amd64.deb            # Debian, Ubuntu, Mint
-sudo dnf install ./vera-0.30.0-1.x86_64.rpm           # Fedora
-sudo pacman -U ./vera-0.30.0-1-x86_64.pkg.tar.zst     # Arch
+sudo apt install ./vera_0.30.1-1_amd64.deb            # Debian, Ubuntu, Mint
+sudo dnf install ./vera-0.30.1-1.x86_64.rpm           # Fedora
+sudo pacman -U ./vera-0.30.1-1-x86_64.pkg.tar.zst     # Arch
 ```
 
-The tarball `vera-v0.30.0-x86_64-linux-gnu.tar.gz` holds the same as one
-folder. It works wherever it is unpacked: run `vera-0.30.0/bin/vera`, or put
+The tarball `vera-v0.30.1-x86_64-linux-gnu.tar.gz` holds the same as one
+folder. It works wherever it is unpacked: run `vera-0.30.1/bin/vera`, or put
 that folder on `PATH`. `SHA256SUMS` has the checksums of all files.
 
 ## With Nix

@@ -162,6 +162,15 @@ of registers or of several ways, `$skew` and its kin, net delays, switches, loop
 something and change at one time, or an input that may overtake the clock it changes with, send that one step to the events. While a design with delays runs by events, none of
 it is in a kernel.
 
+### Equal instances
+
+Where many instances repeat and are wired to each other, the design is one component, and its flow is cut along the instances
+(`digital_flow_twins.cpp`, from a cost of 30,000 on). Two parts are equal if their text is, up to which variables they name and the values of constants. The function is made
+for the first. Registers, logic and shadows lie in one order in all of them, so a place is the same distance from the first one's for everything that belongs to one part: the
+function gets a row of a table with a distance for the part itself and one for each neighbour, the marks it makes, and the constants that differ. 256 routers are 16 kinds.
+Smaller designs fit in the processor's cache without: a 4x4 network would run 1.4 times as long. `VERA_DIG_FLOW=6` cuts every design so, for tests;
+`tools/digital_fuzz.py --kind meshes` writes such grids.
+
 ### Decisions that were tried the other way
 
 * Registers of a flow stay in memory and branches stay branches. Registers as SSA values over the cycle loop, and all arms computed

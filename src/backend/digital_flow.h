@@ -67,7 +67,8 @@ struct Flow : FlowBody {
   using FlowBody::FlowBody;
   static constexpr uint32_t kWhole = 1200;  // a component that costs more is cut into parts
   std::string name;
-  const char test = testSwitch("VERA_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts
+  const char test = testSwitch("VERA_DIG_FLOW");  // 3: the slow version alone; 4: everything in parts; 6: a part per
+                                                  // instance, and one function for equal ones, however small
   bool split = false;
   std::vector<Part> parts;  // the logic first, in the order of evaluation
   uint32_t numLogic = 0;
@@ -178,8 +179,11 @@ struct Flow : FlowBody {
   // if what they save does not pay for the turns of a component in parts (kSplit) and for the logic between them (kWire
   // a unit).
   static constexpr size_t kMostCode = 100000;  // instructions of one part: LLVM's time grows faster than that
-  static constexpr uint32_t kMostJoined =
-      12000;  // the text of the busy processes that are one part: some 50,000 instructions
+  // The text of the busy processes that are one part: some 50,000 instructions with the logic that they read, where that is as much
+  // again. Where it is more, emitFlow comes again with less.
+  static constexpr uint32_t kMostJoined = 12000, kLeastJoined = 20;
+  uint32_t mostJoined = kMostJoined;
+  bool mayShare = true;
   static constexpr double kPart = 50, kWire = 6, kMissed = 80, kChosen = 1.5, kSplit = 200, kMemory = 160;
   void joinBusy(std::vector<Part>& ps, bool must);
   // What a cycle costs: this program, and the same with every statement carried out and the values chosen afterwards
@@ -285,11 +289,63 @@ struct Flow : FlowBody {
     to(done);
   }
   // What changed, by who reads it: one word (not 0: something did) for all registers with the same readers.
-  std::map<Readers, LLVMValueRef> accs, dims;  // dims: ... and has an unknown bit now
+  // (Of several equal parts: with the same readers in each.)
+  std::map<std::vector<Readers>, LLVMValueRef> accs, dims;  // dims: ... and has an unknown bit now
   LLVMBasicBlockRef top = nullptr;  // where the function's code begins: what is written there is written every time
   void changes1(uint32_t r, V v, LLVMValueRef was, LLVMValueRef wasB);
-  void dim(const Readers& who, LLVMValueRef some);
+  void dim(const std::vector<Readers>& who, LLVMValueRef some);
   void markChanges();
+
+  // ---- equal parts (digital_flow_twins.cpp) ----
+  // Parts that differ only in the places of what they read and write and in the values of some constants have one function, with a row of a
+  // table for each: most of a place is the same distance from the same place of another part, so a row is short.
+  struct Twins {
+    std::vector<uint32_t> members;            // parts; the functions are made for the first
+    std::vector<std::vector<uint32_t>> refs;  // per member, in the same order: of `c.refs`: registers, memories, inputs
+    std::vector<std::vector<uint32_t>> units;  // ... the logic that it makes or reads
+    std::vector<std::vector<uint64_t>> consts;
+    std::map<uint32_t, uint32_t> constN;               // the first member's expressions of Design::loose -> in `consts`
+    std::map<uint32_t, uint32_t> refN, unitN;          // ... a ref, a unit -> in `refs`, `units`
+    std::map<uint32_t, std::vector<uint32_t>> inputs;  // ... the first word of an input -> that of each member
+    struct Span {
+      uint32_t to = 0, by = 0;  // `by`: in `moves`
+    };
+    std::map<uint32_t, Span> spans;  // the first member's places, by where they begin
+    std::map<std::vector<uint64_t>, uint32_t> moves,
+        columns;  // what each member has: distances; the columns of the table
+  };
+  std::vector<Twins> twins;
+  std::vector<std::pair<uint32_t, uint32_t>> twinOf;  // per part: of `twins`, and which member; kNone32: of none
+  Twins* shared = nullptr;                            // the function being made is for these
+  std::vector<LLVMValueRef> columnHere, moveHere;     // ... what it has loaded of its row; the state, so far on
+  std::vector<uint32_t> madeBy;                       // per unit with a place: its part
+  std::vector<uint32_t> wholes;  // per scope: the instance that is one part with all below it; empty: nothing repeats
+  void findWholes(const std::vector<uint32_t>& units);  // `units`: all the logic that the component reads
+  // The chosen units as parts: those of one instance together that read nothing of each other (`below`).
+  std::vector<Part> logicOfWholes(const std::vector<uint32_t>& chosen,
+                                  const std::function<std::set<uint32_t>&(uint32_t)>& below) const;
+  void findTwins();
+  void shareTrial();    // what the trial run of the first has found holds for the others
+  void shareShadows();  // what waits in one of them waits in all
+  void seatTwins(Twins& t);
+  void span(Twins& t, uint32_t from, uint32_t bytes, const std::function<uint64_t(uint32_t)>& of);
+  void share(Twins* t, bool isTrial);  // the functions made from here on are for these; null: for one part
+  LLVMValueRef column(const std::function<uint64_t(uint32_t)>& of);
+  LLVMValueRef column(const std::vector<uint64_t>& values);
+  LLVMValueRef farPtr(LLVMValueRef distance) { return LLVMBuildGEP2(B(), x.i8, st, &distance, 1, ""); }
+  std::vector<LLVMTypeRef> rowTy() const {
+    return twins.empty() ? std::vector<LLVMTypeRef>() : std::vector<LLVMTypeRef>{x.ptr};
+  }
+  LLVMValueRef rowsGlobal = nullptr;
+  LLVMValueRef rowTable();                              // per place: the part's row
+  uint32_t moreOfEach(uint32_t bytes, uint32_t align);  // `more`, for each of them; that of the first
+  void logOfEach(const Part::Log& l);
+  enum class Kind : uint8_t { Reg, Mem, Wire };
+  std::vector<Readers> whoReads(Kind kind, uint32_t id);
+  void markMem(uint32_t mem);
+  void markFor();  // markChanges, for several parts
+  void markWords(const std::vector<Readers>& who, LLVMValueRef some, uint32_t base, bool guarded);
+
   // The values of part p that wait go to their registers and memories.
   LLVMValueRef commitFunction(Part& p, uint32_t number, bool isSlow);
   LLVMValueRef finish(Part& p);
@@ -401,6 +457,17 @@ struct Flow : FlowBody {
   void tellLayout();  // VERA_DIG_STATS=4: where everything lies in the state
 
   FlowKernel make(const std::string& prefix);
+  // fn(part, its number), from `from` on; of equal parts for the first alone, with `shared` set.
+  template <class Fn>
+  void forParts(bool isTrial, uint32_t from, Fn&& fn) {
+    for (uint32_t i = from; i < parts.size(); ++i) {
+      const auto [t, m] = i < twinOf.size() ? twinOf[i] : std::pair(kNone32, 0u);
+      if (t != kNone32 && m) continue;
+      share(t == kNone32 ? nullptr : &twins[t], isTrial);
+      fn(parts[i], i);
+    }
+    share(nullptr, false);
+  }
   // The slow version of a component in one part says itself what it left unknown.
   LLVMValueRef wrapSlow(LLVMValueRef f);
 };

@@ -51,6 +51,8 @@ start obs-latch:8 889576
 cycles obs-latch:8 3001950
 start obs-cells:24 13938013
 cycles obs-cells:24 1574317
+start obs-noc:6 66008191
+cycles obs-noc:6 62697377
 start log-fir:16 1225763
 cycles log-fir:16 3373761
 start vcd-rv32 7138743

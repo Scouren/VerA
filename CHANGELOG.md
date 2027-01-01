@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.30.1 — 2027-01-01
+
+**Wrong results, mended**
+
+- A compiled Verilog program read and wrote the wrong words of a memory whose words have 129 to 192, 257 to 320, ... bits (an odd number of 64-bit words
+  from three on). `vera --run` was right.
+
+**Faster**
+
+- A design of many equal instances that are wired to each other (a network on a chip, an array of processing elements) is compiled once for all equal ones. A network of 16x16
+  routers, 232 s of processor time before, takes 9 s, and the program runs faster too.
+- One part of a design with more than 100,000 instructions took the whole design out of the fast form. Such a part is cut: an 8x8 network runs 40 times as fast.
+- `VERA_DIG_THREADS=8 ./design` shares out independent parts of a design in their usual form, too: sixteen processors run 8 times as fast on 16 threads.
+
+**Else**
+
+- `--emit=core --top=NAME` chooses the device of a source that has several, as the message says.
+
 ## v0.30.0 — 2026-12-31
 
 VerA is a new program: written again in C++ with LLVM behind it, with one front end for Verilog, Verilog-A and Verilog-AMS. It replaces the VerA in Zig

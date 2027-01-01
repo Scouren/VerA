@@ -28,6 +28,7 @@
 #include "digital_batch.h"
 #include "digital_code.h"
 #include "digital_fuse.h"
+#include "vams/base/stages.h"
 
 namespace vams::be {
 using namespace digital;
@@ -122,7 +123,9 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   }
   std::vector<LLVMValueRef> groupFn(groups.size(), nullptr);
   uint32_t sharedCodes = 0, sharedExprs = 0;
+  endStage("sharing of bodies");
   LLVMValueRef fusion = Fuse(g).make();
+  endStage("fusion");
   g.fused = fusion;
   std::vector<LLVMValueRef> codes;
   for (uint32_t k = 0; k < image.codes.size(); ++k) {
@@ -174,6 +177,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
       x.attr(f, kColdFunction, "");
   }
 
+  endStage("bodies and expressions");
   LLVMValueRef blob = x.privateConstant(
       LLVMConstStringInContext(x.c, bytes.data(), static_cast<unsigned>(bytes.size()), 1), "vd_image");
   LLVMValueRef codeTable = x.privateConstant(LLVMConstArray2(x.ptr, codes.data(), codes.size()), "vd_codes");

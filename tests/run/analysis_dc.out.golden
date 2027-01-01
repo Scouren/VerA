@@ -1,0 +1,40 @@
+=== analysis_dc ===
+--- point 0 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+  x[I(p,n)] = 0.000000e0
+static 1 ic 0 tran 0 dc 1 ac 0 noise 0
+  res[p] = 0.000000e0
+    d res[p]/d x[I(p,n)] = 1.000000e0
+  res[n] = 0.000000e0
+    d res[n]/d x[I(p,n)] = -1.000000e0
+  res[I(p,n)] = -1.020000e2
+    d res[I(p,n)]/d x[p] = -1.020000e2
+    d res[I(p,n)]/d x[n] = 1.020000e2
+    d res[I(p,n)]/d x[I(p,n)] = 1.000000e0
+--- point 1 ---
+  x[p] = 2.000000e0
+  x[n] = 0.000000e0
+  x[I(p,n)] = 0.000000e0
+static 1 ic 0 tran 0 dc 1 ac 0 noise 0
+  res[p] = 0.000000e0
+    d res[p]/d x[I(p,n)] = 1.000000e0
+  res[n] = 0.000000e0
+    d res[n]/d x[I(p,n)] = -1.000000e0
+  res[I(p,n)] = -2.040000e2
+    d res[I(p,n)]/d x[p] = -1.020000e2
+    d res[I(p,n)]/d x[n] = 1.020000e2
+    d res[I(p,n)]/d x[I(p,n)] = 1.000000e0
+--- point 2 ---
+  x[p] = 3.000000e0
+  x[n] = 0.000000e0
+  x[I(p,n)] = 0.000000e0
+static 1 ic 0 tran 0 dc 1 ac 0 noise 0
+  res[p] = 0.000000e0
+    d res[p]/d x[I(p,n)] = 1.000000e0
+  res[n] = 0.000000e0
+    d res[n]/d x[I(p,n)] = -1.000000e0
+  res[I(p,n)] = -3.060000e2
+    d res[I(p,n)]/d x[p] = -1.020000e2
+    d res[I(p,n)]/d x[n] = 1.020000e2
+    d res[I(p,n)]/d x[I(p,n)] = 1.000000e0

@@ -1,0 +1,5 @@
+static 1 ic 0 tran 0 dc 0 ac 0 noise 1, V(a) 10
+noisesol V(p) f=1k psd got=4e-12 want=4e-12 ok=1
+noisesol V(a) f=1k psd got=3.6000000000000005e-11 want=3.6e-11 ok=1
+noisesol V(b) f=1k psd got=4e-12 want=4e-12 ok=1
+noisesol V(c) f=1k psd got=4e-12 want=4e-12 ok=1

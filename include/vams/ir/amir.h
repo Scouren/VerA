@@ -304,7 +304,10 @@ struct CoreOperators {
   bool initial = false, others = false;
   bool nets = false;                                       // the output of an absdelay is an unknown of its own
   std::function<void(const std::string&)> read = nullptr;  // is told the file of a noise_table
+  bool analysis = false;  // analysis("tran") and the like by what the simulator writes in `$analysis` and `$static`
 };
+// Whether a call of analysis() names another one than "noise", of which every entry of a device knows whether it is one.
+bool asksForAnalysis(const AmirModule& m, const ir::Inst& call);
 bool coreOperators(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const CoreOperators& which);
 // After it: the operator calls whose small-signal answer OSDI's G + j w C cannot hold, as instructions.
 std::vector<uint32_t> osdiWithoutSmallSignal(const AmirModule& m);

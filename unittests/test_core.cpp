@@ -1020,6 +1020,41 @@ TEST(a_core_device_samples_its_input) {
   }
 }
 
+// What the simulator writes in `$analysis` and `$static`, and a trap's voltage that no transient moves (the pattern of HiSIM).
+TEST(a_core_device_knows_the_analysis) {
+  Run d("trap", R"(module trap(p, n); inout p, n; electrical p, n; real before;
+    analog begin
+      if (analysis("tran") == 0) before = V(p, n);
+      I(p, n) <+ V(p, n) - before + (analysis("ic") ? 10.0 : 0.0) + (analysis("ac", "noise") ? 100.0 : 0.0) +
+          (analysis("dc", "nobody") ? 1000.0 : 0.0);
+    end endmodule)");
+  if (!d.at) return;
+  d.begin();
+  CHECK_EQ(int(d.at->remembers), 3);
+  CHECK_EQ(int(d.at->field_count), 3);
+  CHECK_EQ(d.fields["$analysis"], double(VAMS_ANALYSIS_DC));
+  auto at = [&](uint8_t analysis, double still, double v) {
+    d.fields["$analysis"] = analysis, d.fields["$static"] = still;
+    return d.current(0.0, {v, 0.0}, 0);
+  };
+  CHECK_EQ(at(VAMS_ANALYSIS_DC, 1.0, 2.0), 1000.0);
+  CHECK(!d.accept(0.0, {2.0, 0.0}));
+  CHECK_EQ(at(VAMS_ANALYSIS_TRAN, 1.0, 5.0), 13.0);
+  CHECK(!d.accept(0.0, {5.0, 0.0}));
+  CHECK_EQ(at(VAMS_ANALYSIS_TRAN, 0.0, 7.0), 5.0);
+  CHECK_EQ(at(VAMS_ANALYSIS_AC, 1.0, 7.0), 100.0);
+  CHECK_EQ(at(VAMS_ANALYSIS_NOISE, 0.0, 7.0), 100.0);
+  // Values to be shown are those of an operating point, and ask nobody.
+  Core shown("shown", R"(module shown(p, n); inout p, n; electrical p, n; (* desc="current" *) real op_i;
+    analog begin
+      if (analysis("static")) begin : OPERATING_POINT op_i = 2.0 * V(p, n); end
+      I(p, n) <+ 2.0 * V(p, n);
+    end endmodule)");
+  if (!shown.at) return;
+  CHECK_EQ(int(shown.at->field_count), 1);
+  CHECK_EQ(int(shown.at->remembers), 0);
+}
+
 TEST(a_core_device_stays_broken_after_a_fault_in_an_event) {
   Run d("breaks", R"(module breaks(in, out); inout in, out; electrical in, out; real q;
     analog begin

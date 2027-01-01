@@ -1,12 +1,60 @@
-// The first point of a module for --emit=core (coreModule, codegen.h); all other events: src/ir/core_operators.cpp.
+// The first point of a module for --emit=core, and what hangs on the analysis (coreModule, codegen.h); all other events:
+// src/ir/core_operators.cpp.
 #include <algorithm>
 #include <memory>
+#include <utility>
 
 #include "kernel/card_only.h"
 #include "vams/backend/codegen.h"
 #include "vams/ir/control_deps.h"
 
 namespace vams {
+
+// Whether anything but the output variables hangs on the analysis: a current, a state, a text. (A model that computes values to be shown
+// under analysis("static") computes them at every point, and has no field for it.)
+static bool hangsOnAnalysis(const AmirModule& m) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  std::vector<uint8_t> on(insts.size(), 0), memory(m.memory.size(), 0);
+  bool any = false;
+  for (uint32_t i = 0; i < insts.size(); ++i)
+    if (static_cast<AOp>(insts[i].op) == AOp::CallN && static_cast<Builtin>(insts[i].a) == Builtin::Analysis)
+      on[i] = asksForAnalysis(m, insts[i]), any = any || on[i];
+  if (!any) return false;
+  ControlDeps control(m.body);
+  auto chooses = [&](uint32_t block) {
+    const ir::Inst& end = insts[m.body.blocks[block].first + m.body.blocks[block].count - 1];
+    return static_cast<AOp>(end.op) == AOp::CondBr && on[end.a] != 0;
+  };
+  auto decided = [&](uint32_t block) {
+    return std::ranges::any_of(control.of(block), chooses);
+  };
+  for (bool more = true; more;) {
+    more = false;
+    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+      const ir::Block& b = m.body.blocks[k];
+      const bool by = decided(k);
+      for (uint32_t i = b.first; i < b.first + b.count; ++i) {
+        const ir::Inst& in = insts[i];
+        const AOp op = static_cast<AOp>(in.op);
+        bool is = on[i];
+        eachOperand(in, [&](uint32_t v) { is = is || on[v]; });
+        if (op == AOp::Load) is = is || memory[in.a];
+        if (op == AOp::Phi)
+          for (const uint32_t from : b.pred) is = is || (from != kNone32 && (chooses(from) || decided(from)));
+        if (op == AOp::Store) {
+          if ((is || by) && !std::exchange(memory[in.a], 1))
+            more = true;  // (read by nothing else, it is one to be shown)
+          continue;
+        }
+        const bool value = (kAmirOps[in.op].flags & (ir::Pure | ir::Term)) || op == AOp::Load || op == AOp::CallN ||
+                           (op == AOp::CallOp && static_cast<Builtin>(in.a) == Builtin::Ddx);
+        if (!value && (is || by)) return true;
+        if (is && !std::exchange(on[i], 1)) more = true;
+      }
+    }
+  }
+  return false;
+}
 
 std::unique_ptr<AmirModule> coreModule(const AmirModule& given, const std::function<Symbol(std::string_view)>& intern) {
   std::unique_ptr<AmirModule> out;
@@ -44,7 +92,11 @@ std::unique_ptr<AmirModule> coreModule(const AmirModule& given, const std::funct
     to.consts.push_back(1.0);
     for (const uint32_t text : what.texts) to.body.insts[text].flags |= ir::kFirstPointTask;
   }
-  if (others) coreOperators(write(), intern, {.initial = true, .others = false, .nets = false, .read = nullptr});
+  const bool analysis =
+      std::ranges::contains(m.core.fields, "$analysis", &AmirModule::Core::Field::name) || hangsOnAnalysis(m);
+  if (others || analysis)
+    coreOperators(write(), intern,
+                  {.initial = others, .others = false, .nets = false, .read = nullptr, .analysis = analysis});
   return out;
 }
 

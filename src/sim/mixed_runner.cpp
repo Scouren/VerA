@@ -706,6 +706,7 @@ struct Mixed : RunnerCore {
     analysis = tb.analysisSet ? tb.analysis : times.size() >= 2 ? AnalysisKind::Tran : AnalysisKind::Dc;
     // the operating point, then the sweep
     if (analysis == AnalysisKind::Ac && !tb.frequencies.empty()) analysis = AnalysisKind::AcOp;
+    if (analysis == AnalysisKind::Noise && !tb.frequencies.empty()) analysis = AnalysisKind::NoiseOp;
 
     // psweep points: each an analysis of its own (a fresh digital half).
     size_t points = 0;

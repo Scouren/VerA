@@ -585,8 +585,11 @@ void Evaluation::describeStep() {
   storeByte(LLVMConstInt(x.i1, 0, 0), step(offsetof(vams_step, final_step)));
   LLVMValueRef analysis =
       select(tran, kind(VAMS_SIM_TRAN), select(any(flags, ANALYSIS_IC), kind(VAMS_SIM_IC), kind(VAMS_SIM_DC)));
-  analysis = select(any(flags, ANALYSIS_AC), kind(VAMS_SIM_AC),
-                    select(any(flags, ANALYSIS_NOISE), kind(VAMS_SIM_NOISE), analysis));
+  auto small = [&](uint32_t points, uint32_t itself) {  // ... or the operating point of it
+    return select(any(flags, ANALYSIS_STATIC), kind(points), kind(itself));
+  };
+  analysis = select(any(flags, ANALYSIS_AC), small(VAMS_ANALYSIS_AC_OP, VAMS_SIM_AC),
+                    select(any(flags, ANALYSIS_NOISE), small(VAMS_ANALYSIS_NOISE_OP, VAMS_SIM_NOISE), analysis));
   storeByte(analysis, step(offsetof(vams_step, analysis)));
   store(iteration ? iteration : x.ci32(1), step(offsetof(vams_step, iteration)));
 }

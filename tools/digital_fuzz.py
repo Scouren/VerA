@@ -49,6 +49,10 @@ formats every task that prints, with random formats and values (tools/digital_fo
 --vpi runs the designs with a VPI application (tests/vpi/inputs/observe.c) that hashes every object now and then
 and is told of value changes and statements: a program compiled for applications against --run.
 Exit status 1 and the seeds when a design differs.
+
+To compare two versions, build each whole from its commit (`nix build "git+file://$PWD?rev=HASH" --out-link DIR`). A `vera`
+binary that was copied out of a build directory links its programs with the run-time library that is there now, so both sides
+would run the new kernel (src/backend/link.cpp; VERA_RUNTIME_DIR says another directory).
 """
 import argparse, concurrent.futures, os, random, subprocess, sys, tempfile, time
 

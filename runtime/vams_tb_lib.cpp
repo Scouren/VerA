@@ -693,6 +693,7 @@ class OsdiDevice final : public LibraryDevice {
       // the operating point of an ac analysis (analog3)
       case AnalysisKind::AcOp: flags |= ANALYSIS_AC | ANALYSIS_STATIC; break;
       case AnalysisKind::Noise: flags |= ANALYSIS_NOISE; break;
+      case AnalysisKind::NoiseOp: flags |= ANALYSIS_NOISE | ANALYSIS_STATIC; break;
       case AnalysisKind::Dc: flags |= ANALYSIS_DC; break;
     }
     solve_ = x;
@@ -972,8 +973,8 @@ class CoreDevice final : public LibraryDevice {
     if (changed) entry<vams_core_finish>("finish")(card_.data()), entry<vams_core_prepare>("prepare")(card_.data());
   }
   void evalNodes(const DevicePoint& p, const std::vector<double>& x, DeviceResult& r) override {
-    x_ = x, field(Time, p.abstime), field(Static, p.dt > 0.0 ? 0.0 : 1.0), field(Final, p.finalStep ? 1.0 : 0.0),
-    field(Analysis, static_cast<double>(p.analysis));
+    x_ = x, field(Time, p.abstime), field(Static, p.dt > 0.0 || p.smallSignal ? 0.0 : 1.0),
+    field(Final, p.finalStep ? 1.0 : 0.0), field(Analysis, static_cast<double>(p.analysis));
     r.boundStep = r.breakpoint = INFINITY;
     r.retryAt = NAN;
     uint32_t flags = 0;

@@ -35,6 +35,17 @@ bool isTask(const ir::Inst& in, SysTask t) {
   return static_cast<AOp>(in.op) == AOp::SysTask && static_cast<SysTask>(in.a) == t;
 }
 
+}  // namespace
+
+bool asksForAnalysis(const AmirModule& m, const ir::Inst& call) {
+  return std::ranges::any_of(argCellsOf(m, call), [&](uint32_t cell) {
+    const std::string name = constantText(m, cell).value_or("");
+    return name != "noise" && name != kStaticField && name != kFiresField;
+  });
+}
+
+namespace {
+
 // The variables, fields and places of the watch that a module gets, by name: made when they are first asked for.
 struct Places {
   AmirModule& m;
@@ -149,8 +160,9 @@ class Operators {
   uint32_t slew(Writer& w, const std::vector<uint32_t>& args);
   uint32_t delay(Writer& w, const std::vector<uint32_t>& args);
   uint32_t zi(Writer& w, const ir::Inst& call, const std::vector<uint32_t>& args);
-  // Whether the analysis, a number of the instance, is one of those that the call `i` names.
+  // Whether the analysis, two numbers of the instance, is one of those that the call names; the first of them.
   uint32_t analysis(Writer& w, const ir::Inst& call);
+  uint32_t kind(Writer& w);
   void until(Writer& w, uint32_t t) { atMost(w, places.watch(kCoreUntil, 255, kNever), t); }
   static void atMost(Writer& w, uint32_t variable, uint32_t v) {
     const uint32_t was = w.load(variable);
@@ -164,10 +176,12 @@ class Operators {
   uint32_t count_ = 0, sites_ = 0, firstNet_ = 0;
   std::unique_ptr<ControlDeps> on_;  // of the body before, for idle()
   std::vector<uint8_t> elsewhere_;
-  bool named_ = false;  // `@(initial_step("tran"))`: the module has to be told the analysis
+  double still_ = 0.0, noise_ = 0.0;  // texts of the module: kStaticField, "noise"
   // In the new body: the time, that of the last accepted point (-infinity: none yet), whether there is one, whether time runs since then
   // and whether it has gone on, and whether this evaluation moves the state.
   uint32_t now_ = kNone32, before_ = kNone32, some_ = kNone32, runs_ = kNone32, moving_ = kNone32, fires_ = kNone32;
+  // ... for the output of a waveform: in a small signal around a point it follows its input (LRM 4.5.8, 4.5.9), as where time stands still.
+  uint32_t waves_ = kNone32;
 };
 
 Operators::What Operators::whatOf(uint32_t i) {
@@ -175,9 +189,11 @@ Operators::What Operators::whatOf(uint32_t i) {
   if (isCall(in, AOp::CallN, Builtin::AnalogInitial)) return which_.initial ? What::First : What::None;
   if (isCall(in, AOp::CallOp, Builtin::InitialStep) && in.b == kNone32)
     return which_.initial ? What::First : What::None;
+  if (which_.analysis && isCall(in, AOp::CallN, Builtin::Analysis) &&
+      (asksForAnalysis(m, in) || constantText(m, argCellsOf(m, in)[0]) == "noise"))
+    return What::Analysis;
   if (!which_.others) return What::None;
   if (isCall(in, AOp::CallOp, Builtin::InitialStep)) return What::First;
-  if (named_ && isCall(in, AOp::CallN, Builtin::Analysis)) return What::Analysis;
   if (isTask(in, SysTask::BoundStep)) return What::Longest;
   if (isCall(in, AOp::CallN, Builtin::NoiseTable) || isCall(in, AOp::CallN, Builtin::NoiseTableLog))
     return knotsOf(in) ? What::Table : What::None;
@@ -356,19 +372,34 @@ uint32_t Operators::timer(Writer& w, const std::vector<uint32_t>& args, bool qui
   return w.either(hit, first);
 }
 
+// What the simulator has written in `$analysis`; the entry `noise` is a noise analysis's.
+uint32_t Operators::kind(Writer& w) {
+  const uint32_t noise = w.asked(Builtin::Analysis, w.nb.constant(noise_, Type::String), Type::Integer);
+  return w.choose(noise, w.real(VAMS_ANALYSIS_NOISE), w.field(places.field("$analysis", VAMS_ANALYSIS_DC)));
+}
+
 uint32_t Operators::analysis(Writer& w, const ir::Inst& call) {
-  const uint32_t which = w.field(places.field("$analysis", VAMS_ANALYSIS_DC));
-  uint32_t is = w.nb.constant(0.0, Type::Integer);
-  for (uint8_t kind = VAMS_ANALYSIS_STATIC; kind <= VAMS_ANALYSIS_AC_OP; ++kind)
-    for (const uint32_t cell : argCellsOf(m, call)) {
-      const std::string name = constantText(m, cell).value_or("");
-      const vams_str text{name.data(), name.size()};
-      vams_step at{};
-      at.analysis = kind;
-      if (!vams_sys_analysis(&at, &text, 1)) continue;
-      is = w.either(is, w.is(AOp::CmpEq, which, w.real(kind)));
-      break;
+  uint32_t is = w.nb.constant(0.0, Type::Integer), which = kNone32;
+  for (const uint32_t cell : argCellsOf(m, call)) {
+    const std::string name = constantText(m, cell).value_or("");
+    const auto still = [&] {
+      return w.asked(Builtin::Analysis, w.nb.constant(still_, Type::String), Type::Integer);
+    };
+    if (name == "static") {
+      is = w.either(is, still());
+      continue;
     }
+    const vams_str text{name.data(), name.size()};
+    for (uint8_t k = VAMS_ANALYSIS_STATIC; k <= VAMS_ANALYSIS_NOISE_OP; ++k) {
+      vams_step at{};
+      at.analysis = k;
+      if (!vams_sys_analysis(&at, &text, 1)) continue;
+      if (which == kNone32) which = kind(w);
+      is = w.either(is, w.is(AOp::CmpEq, which, w.real(k)));
+    }
+    // The point that a transient starts from: the two say it together.
+    if (name == "ic") is = w.either(is, w.both(still(), w.is(AOp::CmpEq, which, w.real(VAMS_ANALYSIS_TRAN))));
+  }
   return is;
 }
 
@@ -385,7 +416,7 @@ uint32_t Operators::slew(Writer& w, const std::vector<uint32_t>& args) {
     const uint32_t way = w.mul(dt, w.call(Builtin::Abs, rate)), edge = above ? w.add(was, way) : w.sub(was, way);
     const uint32_t finite =
         w.both(w.is(AOp::CmpNe, rate, zero), w.is(AOp::CmpLt, w.call(Builtin::Abs, rate), w.real(kNever)));
-    y = w.choose(w.both(w.both(runs_, finite), w.is(above ? AOp::CmpGt : AOp::CmpLt, y, edge)), edge, y);
+    y = w.choose(w.both(w.both(waves_, finite), w.is(above ? AOp::CmpGt : AOp::CmpLt, y, edge)), edge, y);
   };
   if (up) bound(args[1], true);
   if (down || up) bound(down ? args[2] : args[1], false);
@@ -491,7 +522,7 @@ uint32_t Operators::transition(Writer& w, const std::vector<uint32_t>& args) {
     w.store(held[k].start, w.choose(runs_, next[k].start, never)),
         w.store(held[k].end, w.choose(runs_, next[k].end, never)), w.store(held[k].target, next[k].target);
   jump(w, w.both(w.both(fires_, changed), w.is(AOp::CmpLe, t0, now_)));
-  return w.choose(runs_, y, x);
+  return w.choose(waves_, y, x);
 }
 
 // absdelay(x, td, maxdelay): the simulator has the waveform. `$delayed` and `$ahead` say what the input was, and how much of that is the
@@ -672,16 +703,14 @@ uint32_t Operators::write(Writer& w, What what, const ir::Inst& call, const std:
 bool Operators::run() {
   const uint32_t n = static_cast<uint32_t>(m.body.insts.size());
   std::vector<What> what(n, What::None);
-  bool any = false, remembers = false;
-  for (const ir::Inst& in : m.body.insts)
-    named_ =
-        named_ || ((isCall(in, AOp::CallOp, Builtin::InitialStep) || isCall(in, AOp::CallOp, Builtin::FinalStep)) &&
-                   in.b != kNone32);
+  bool any = false, timed = false, remembers = false, waves = false;
   for (uint32_t i = 0; i < n; ++i) {
     what[i] = whatOf(i);
     any = any || what[i] != What::None;
-    remembers = remembers || (what[i] != What::None && what[i] != What::QuietTimer && what[i] != What::Longest &&
-                              what[i] != What::Table && what[i] != What::Analysis);
+    waves = waves || what[i] == What::Transition || what[i] == What::Slew;
+    const bool byTime =
+        what[i] != What::None && what[i] != What::Longest && what[i] != What::Table && what[i] != What::Analysis;
+    timed = timed || byTime, remembers = remembers || (byTime && what[i] != What::QuietTimer);
   }
   if (!any) return false;
   if (m.strings.empty()) m.strings.emplace_back();  // (a rebuild keeps the table: the text must be in it already)
@@ -691,6 +720,7 @@ bool Operators::run() {
     return static_cast<double>(k);
   };
   const double fires = textOf(kFiresField), still = textOf(kStaticField);
+  still_ = still, noise_ = textOf("noise");
   firstNet_ = static_cast<uint32_t>(m.nets.size());
   const std::vector<uint8_t> unknownCell = unknownCells(m);
   const uint32_t added = which_.nets ? static_cast<uint32_t>(std::ranges::count(what, What::Delay)) : 0;
@@ -704,13 +734,18 @@ bool Operators::run() {
     Writer w{nb, 0};
     for (uint32_t k = 0; k < added; ++k)  // (the row of a call that is not reached: V = 0)
       nb.effect(AOp::ContribFlow, firstNet_ + k, kNone32, w.op(AOp::Potential, firstNet_ + k));
-    now_ = w.op(AOp::SysQuery, static_cast<uint32_t>(Builtin::Abstime));
+    if (timed) now_ = w.op(AOp::SysQuery, static_cast<uint32_t>(Builtin::Abstime));
     if (!remembers) return;
     before_ = w.load(last);
     some_ = w.is(AOp::CmpGt, before_, w.real(-kNever));
     if (!which_.others) return void(ours ? w.store(last, now_) : void());
     runs_ = w.both(some_, w.no(w.asked(Builtin::Analysis, nb.constant(still, Type::String), Type::Integer)));
     moving_ = w.both(runs_, w.is(AOp::CmpGt, now_, before_));
+    if (waves) {
+      const uint32_t which = kind(w);
+      waves_ = w.both(runs_, w.no(w.either(w.is(AOp::CmpEq, which, w.real(VAMS_ANALYSIS_AC)),
+                                           w.is(AOp::CmpEq, which, w.real(VAMS_ANALYSIS_NOISE)))));
+    }
     fires_ = w.asked(Builtin::Analysis, nb.constant(fires, Type::String), Type::Integer);
     w.store(last, now_);
   };

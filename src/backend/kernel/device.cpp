@@ -61,7 +61,8 @@ LLVMValueRef KernelEmitter::analysisIn(const std::vector<uint32_t>& cells) {
     if (x.core && name == kFiresField) return LLVMConstInt(x.i1, fires, 0);
     const vams_str text{name.data(), name.size()};
     vams_step at{};
-    for (uint32_t a = 0; a < 32; ++a) {
+    for (uint32_t a = 0; a < (x.core ? uint32_t(VAMS_ANALYSIS_NOISE_OP) : 32);
+         ++a) {  // (a core device's entries: DC or noise)
       at.analysis = static_cast<uint8_t>(a);
       if (vams_sys_analysis(&at, &text, 1)) mask |= 1u << a;
     }

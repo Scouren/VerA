@@ -93,7 +93,7 @@ void requestRetry(vams_op_state* next, double t) {
 }
 
 bool analysisIs(const vams_step* step, std::string_view name) {
-  // LRM 4.6.1, table 4-18. A dc analysis is "dc" and "static"; the operating point a
+  // LRM 4.6.1, table 4-22. A dc analysis is "dc" and "static"; the operating point a
   // transient starts from is "tran", "ic" and "static"; a transient point is "tran".
   switch (static_cast<vams_analysis>(step->analysis)) {
     case VAMS_ANALYSIS_STATIC: return name == "static";
@@ -104,6 +104,7 @@ bool analysisIs(const vams_step* step, std::string_view name) {
     case VAMS_ANALYSIS_AC: return name == "ac";
     case VAMS_ANALYSIS_NOISE: return name == "noise";
     case VAMS_ANALYSIS_AC_OP: return name == "ac" || name == "static";
+    case VAMS_ANALYSIS_NOISE_OP: return name == "noise" || name == "static";
   }
   return false;
 }

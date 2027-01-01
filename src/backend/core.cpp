@@ -1001,6 +1001,11 @@ std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options
     switch (const Builtin b = static_cast<Builtin>(body.insts[i].a)) {
       case Builtin::AcStim:
       case Builtin::FinalStep: add("`" + std::string(info(b).spelling) + "`", origin); break;
+      case Builtin::Simparam:  // (nothing says which iterate this is)
+        if (const std::vector<uint32_t> cells = argCellsOf(*in.analog, body.insts[i]);
+            !cells.empty() && constantText(*in.analog, cells[0]) == "iteration")
+          add("`$simparam(\"iteration\")`", origin);
+        break;
       default: break;
     }
   }

@@ -314,7 +314,9 @@ class Walker {
       case Builtin::NoiseTable:
       case Builtin::NoiseTableLog:
       case Builtin::AcStim: return 0;
-      case Builtin::Mfactor: return g.leaf(Leaf::Field, 0);
+      case Builtin::Mfactor:  // (with an argument: AmirModule::Core::fields)
+        if (!cells.empty()) throw Refused("what the simulator says of the analysis", at);
+        return g.leaf(Leaf::Field, 0);
       case Builtin::PortConnected: return g.constant(1.0);
       case Builtin::ParamGiven: {
         const uint32_t k = constantIndex(m, x);
@@ -333,7 +335,9 @@ class Walker {
         bool is = false;
         for (uint32_t c : cells) {
           const std::string name = constantText(m, c).value_or("");
-          if (name == kStaticField) throw Refused("`idt` with an initial condition", at);
+          if (name == kStaticField)
+            throw Refused("whether time stands still: an `idt` with an initial condition, or `analysis(\"static\")`",
+                          at);
           const vams_str text{name.data(), name.size()};
           vams_step dc{};
           dc.analysis = VAMS_SIM_DC;

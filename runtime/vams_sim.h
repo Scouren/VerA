@@ -65,7 +65,7 @@ typedef struct vams_arg {
   vams_str string; /* VAMS_ARG_STRING */
 } vams_arg;
 
-/* VAMS_ANALYSIS_AC_OP: the operating point of an ac analysis ("ac" and "static"; ac_stim 0). */
+/* VAMS_ANALYSIS_AC_OP: the operating point of an ac analysis ("ac" and "static"; ac_stim 0); VAMS_ANALYSIS_NOISE_OP: of a noise analysis. */
 enum vams_analysis {
   VAMS_ANALYSIS_STATIC = 0,
   VAMS_ANALYSIS_IC,
@@ -74,7 +74,8 @@ enum vams_analysis {
   VAMS_ANALYSIS_TRAN,
   VAMS_ANALYSIS_AC,
   VAMS_ANALYSIS_NOISE,
-  VAMS_ANALYSIS_AC_OP
+  VAMS_ANALYSIS_AC_OP,
+  VAMS_ANALYSIS_NOISE_OP
 };
 
 /* Where an evaluation is. Read-only for the model. */

@@ -589,6 +589,10 @@ HExprId Analyzer::simprobeCall(NodeId n, Ctx& c) {
         .arg("a module (LRM 9.16)");
     return errorExpr(n);
   }
+  if (c_.device)
+    c_.diags.report(DiagId::CoreFixed, span(n))
+        .arg("$simprobe")
+        .arg("it knows no other instance, and gives the third argument");
   return toReal(expr(NodeId(args[2]), c));
 }
 
@@ -821,6 +825,10 @@ std::optional<HExprId> Analyzer::specialCall(NodeId n, Builtin b, Ctx& c) {
     case Builtin::Vflip:  // set by a card through an alias
       if (const uint32_t p = geometryParam(info(b).spelling); p != kNone32 && args.empty())
         return add(HOp::ParamRef, Type::Real, p, 0, n);
+      if (c_.device)
+        c_.diags.report(DiagId::CoreFixed, span(n))
+            .arg(info(b).spelling)
+            .arg("it is that of a top-level instance; an `aliasparam` lets a card say another");
       break;
     case Builtin::Simparam:
       // `parameter real minr = $simparam("minr", 1.0e-3)`: a name this simulator does not publish yields its default,
@@ -830,8 +838,13 @@ std::optional<HExprId> Analyzer::specialCall(NodeId n, Builtin b, Ctx& c) {
           return add(HOp::ParamRef, Type::Real, p, 0, n);
       if (c.mode == Ctx::Constant && args.size() == 2 && ast_.kind(unwrap(NodeId(args[0]))) == NodeKind::StringLit) {
         const std::string_view quoted = text(ast_.mainToken(unwrap(NodeId(args[0]))));
-        if (quoted.size() < 2 || !isPublishedSimParam(quoted.substr(1, quoted.size() - 2)))
+        if (quoted.size() < 2 || !isPublishedSimParam(quoted.substr(1, quoted.size() - 2))) {
+          if (c_.device)
+            c_.diags.report(DiagId::CoreFixed, span(n))
+                .arg("$simparam(" + std::string(quoted) + ")")
+                .arg("in the default of a parameter it is the value beside the name");
           return toReal(expr(unwrap(NodeId(args[1])), c));
+        }
       }
       break;
     default: break;

@@ -294,7 +294,8 @@ struct Runner : RunnerCore {
   }
   // The analysis at one operating point; `last`: of the sweep. False if the run ends here.
   bool analyse(AnalysisKind analysis, bool first, bool last) {
-    const bool grid = times.size() >= 2, acSweep = analysis == AnalysisKind::Ac && !tb.frequencies.empty();
+    const bool grid = times.size() >= 2, sweep = !tb.frequencies.empty(),
+               acSweep = analysis == AnalysisKind::Ac && sweep;
     for (size_t k = 0; k < times.size() && !stopRun; ++k) {
       PointInfo pi;
       pi.time = times[k];
@@ -303,9 +304,10 @@ struct Runner : RunnerCore {
       pi.finalStep = grid ? k + 1 == times.size() : last;
       // The first point of a transient is the operating point it starts from; with
       // frequencies, an ac analysis is its operating point, then the small-signal sweep.
-      pi.analysis = analysis == AnalysisKind::Tran && k == 0 ? AnalysisKind::Ic
-                    : acSweep                                ? AnalysisKind::AcOp
-                                                             : analysis;
+      pi.analysis = analysis == AnalysisKind::Tran && k == 0   ? AnalysisKind::Ic
+                    : acSweep                                  ? AnalysisKind::AcOp
+                    : analysis == AnalysisKind::Noise && sweep ? AnalysisKind::NoiseOp
+                                                               : analysis;
       if (grid) pi.reportTime = pi.time;
       applyWaves(pi.time);
       if (!advance(pi)) return false;

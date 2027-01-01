@@ -338,7 +338,9 @@ TEST(rerolled_kernels_have_the_bits_of_the_straight_line_ones) {
   compare("sources", sources(40), {});
   for (const char* width : {"2", "4", "8"})
     compare("chain", chain(20), {std::string("--vector-width=") + width, "-O1"});
+#ifdef __x86_64__
   compare("chain", chain(20), {"--target-cpu=x86-64", "-O1"});
+#endif
   for (const char* width : {"2", "4"}) compare("sources", sources(20), {std::string("--vector-width=") + width, "-O1"});
   compare("frozen", chain(20), {"--freeze-params", "-O1"});
 }

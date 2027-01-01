@@ -1,6 +1,7 @@
 // Files, the `//@` lines of a test, and the comparison with an expectation file (harness.h).
 #include "harness.h"
 
+#include <charconv>
 #include <unistd.h>
 #include <cstdlib>
 #include <iostream>
@@ -169,12 +170,31 @@ std::string evalPoint(const TestSpec& t) {
 }
 
 // ---- expectation files ------------------------------------------------------------------------
+// The same text but for the 16th digit of its numbers. The expectation files are of x86-64; another processor's compiler library rounds
+// some operations once where that one rounds twice (the division of complex numbers on 64-bit ARM).
+[[maybe_unused]] bool sameButRounding(std::string_view a, std::string_view b) {
+  while (!a.empty() && !b.empty()) {
+    const size_t digit = a.find_first_of("0123456789");
+    if (a.substr(0, digit) != b.substr(0, digit)) return false;
+    if (digit == std::string_view::npos) return a == b;
+    a.remove_prefix(digit), b.remove_prefix(digit);
+    double x = 0.0, y = 0.0;
+    const auto endA = std::from_chars(a.data(), a.data() + a.size(), x), endB = std::from_chars(b.data(), b.data() + b.size(), y);
+    if (endB.ec != endA.ec || std::fabs(x - y) > 1e-15 * std::fabs(x)) return false;
+    a.remove_prefix(static_cast<size_t>(endA.ptr - a.data())), b.remove_prefix(static_cast<size_t>(endB.ptr - b.data()));
+  }
+  return a == b;
+}
+
 Outcome compareOrBless(const Config& cfg, const fs::path& expectedPath, const std::string& actual,
                        std::set<std::string>& used, int& blessed) {
   used.insert(expectedPath.string());
   bool exists = false;
   std::string expected = readFile(expectedPath, &exists);
   if (exists && expected == actual) return {};
+#ifndef __x86_64__
+  if (exists && sameButRounding(expected, actual)) return {};
+#endif
   if (cfg.bless) {
     writeFile(expectedPath, actual);
     ++blessed;

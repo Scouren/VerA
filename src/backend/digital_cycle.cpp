@@ -147,19 +147,18 @@ void findOuts(Design& d, const std::vector<std::vector<Shape*>>& kinds) {
         cells[l].insert(cells[l].end(), found[lanes[l]][key].begin(),
                         found[lanes[l]][key].begin() + static_cast<std::ptrdiff_t>(n));
     bool same = true;
-    const size_t refs = lanes[0]->refs.size(), consts = lanes[0]->consts.size();
+    std::vector<Shape> shown;  // the lanes with these nets
     for (size_t l = 0; l < lanes.size(); ++l) {
-      Shape& s = *lanes[l];
+      Shape& s = shown.emplace_back(*lanes[l]);
       s.ownRefs = static_cast<uint32_t>(s.refs.size());
       for (const Ref& r : cells[l]) {
         s.netOf(r.obj, r.elem, 0, k.objects[r.obj].width);
         s.outs.push_back(s.refN.at(r));
       }
-      same = same && s.key == lanes[0]->key && s.outs == lanes[0]->outs;
+      same = same && s.key == shown[0].key && s.outs == shown[0].outs;
     }
-    if (!same)
-      for (Shape* s : lanes)
-        s->outs.clear(), s->refs.resize(refs), s->consts.resize(consts);  // as if they had never been asked for
+    for (size_t l = 0; l < lanes.size() && same; ++l)  // (else as if they had never been asked for)
+      std::destroy_at(lanes[l]), std::construct_at(lanes[l], std::move(shown[l]));
   }
 }
 

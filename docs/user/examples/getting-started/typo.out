@@ -1,0 +1,22 @@
+$ vera typo.va
+error[VA0302]: cannot find name `rr` in this scope
+ --> typo.va:7:31
+  |
+7 |   analog I(p, n) <+ V(p, n) / rr;
+  |                               ^^ not declared
+  |
+  = help: a similar name exists: `r`
+
+error: `typo.va`: 1 error
+note: run `vera --explain VA0302` for a detailed explanation of the first error
+(exit 1)
+$ vera --explain VA0302
+VA0302: name not found
+
+An identifier does not refer to anything visible at this point. Names must be declared before they are used.
+
+Example:
+
+    I(a,b) <+ gmin * V(a,b);   // `gmin` was never declared
+
+How to fix: Declare the name, or fix the spelling. When a similar name exists the compiler suggests it.

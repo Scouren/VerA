@@ -1,0 +1,8 @@
+//@ dump: pp
+//@ revisions: verilog veriloga verilogams
+//@[verilog] args: -x verilog
+//@[veriloga] args: -x verilog-a
+//@[verilogams] args: -x verilog-ams
+// The same text in three languages: `analog`, `branch` and `from` are reserved words in
+// Verilog-A and Verilog-AMS but ordinary identifiers in Verilog.
+module analog branch from always

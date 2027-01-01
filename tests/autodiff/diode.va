@@ -1,0 +1,18 @@
+//@ check: numeric
+//@ eval: a=0.62 c=0.05
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.2;
+  parameter real rs = 5.0;
+  parameter real cj = 2p;
+  real vd, id;
+  analog begin
+    vd = V(a, c);
+    id = is * (exp(vd / (n * $vt)) - 1.0);
+    I(a, c) <+ id + vd / (rs * 1e6);
+    I(a, c) <+ ddt(cj * vd * (1.0 + 0.5 * vd));
+  end
+endmodule

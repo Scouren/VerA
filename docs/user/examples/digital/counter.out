@@ -1,0 +1,9 @@
+$ vera --run counter.v
+0 ns: count = 0
+10 ns: count = 1
+20 ns: count = 2
+30 ns: count = 3
+40 ns: count = 4
+50 ns: count = 5
+60 ns: count = 6
+$finish in counter_tb at time 62 (time unit 1ns)

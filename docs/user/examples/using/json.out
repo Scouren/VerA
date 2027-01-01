@@ -1,0 +1,6 @@
+$ vera --error-format=json semicolon.va
+{"code":"VA0201","severity":"error","stage":"parse","message":"expected `;`, found keyword `end`","spans":[{"file":"semicolon.va","line":8,"column":27,"end_line":8,"end_column":27,"primary":true,"label":"expected `;` here"}],"notes":[],"fixits":[{"file":"semicolon.va","line":8,"column":27,"end_line":8,"end_column":27,"replacement":";","applicability":"machine-applicable"}],"expansion":[]}
+(exit 1)
+$ vera --error-format=short semicolon.va
+semicolon.va:8:27: error[VA0201]: expected `;`, found keyword `end`
+(exit 1)

@@ -1,0 +1,29 @@
+//@ check: backend
+//@ eval: a=0.4 b=0.1
+// Analog operators, events and system tasks in compiled code: the kernels call the
+// run-time library (runtime/vams_sim.h) as the interpreter does, through vams_env (one
+// context, two states per operator site). Compared with the interpreter at static and
+// transient points: values, Jacobian (an operator's derivative is the sum of its
+// partials times its arguments' tangents), what $strobe prints, retry and breakpoint
+// times. The testbench below is also run by the executable `--emit=exe` builds, whose
+// transcript must be the one `vera --run` prints, byte for byte.
+//! analysis tran
+//! time 0, 1e-9, 2e-9, 3e-9, 4e-9
+//! bias V(b) = 0.1
+//! wave V(a) = 0.0, 0.4, 0.8, 0.2, 0.6
+`include "disciplines.vams"
+module ops(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real gain = 2.0;
+  real q;
+  integer hits;
+  analog begin
+    q = idt(gain * V(a), 0.0);
+    @(cross(V(a) - 0.5, +1)) hits = hits + 1;
+    @(initial_step) $strobe("start %g", gain);
+    if (analysis("tran")) I(a, b) <+ 1m * q + 1u * hits + 1n * transition(V(a), 0, 1n);
+    else I(a, b) <+ 1m * V(a, b);
+    $strobe("t=%g q=%g hits=%d", $abstime, q, hits);
+  end
+endmodule

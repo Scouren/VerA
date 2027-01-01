@@ -1,0 +1,24 @@
+//@ stage: sema
+`include "disciplines.vams"
+nature Voltage;                       //~ ERROR VA0301
+  access = W;
+endnature
+discipline odd;
+  potential Voltag;                   //~ ERROR VA0302
+enddiscipline
+module names(a, b);
+  inout a, b;
+  electrical a, b;
+  electricl c;                        //~ ERROR VA0302
+  real total, total;                  //~ ERROR VA0301
+  parameter real a = 1;               //~ ERROR VA0301
+  parameter real gain = 2;
+  analog begin
+    total = gian * V(a, b);           //~ ERROR VA0302
+    total = totl + undefined_thing;   //~ ERROR VA0302
+                                      //~| ERROR VA0302
+    I(a, b) <+ total;
+  end
+endmodule
+module names;                         //~ ERROR VA0301
+endmodule

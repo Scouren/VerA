@@ -1,0 +1,5 @@
+$ vera --emit=shared cdiode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera batch.c -o batch -lm
+$ ./batch
+one instance per SIMD lane: yes
+1000 instances: 0 numbers differ

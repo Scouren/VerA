@@ -1,0 +1,6 @@
+// Read before tests/run/keywords_across_files.v: its keyword set stays in force there.
+`begin_keywords "1364-1995"
+module first;
+  reg uwire;
+  initial begin uwire = 0; $display("first %b", uwire); end
+endmodule

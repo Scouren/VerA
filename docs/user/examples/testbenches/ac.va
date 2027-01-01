@@ -1,0 +1,24 @@
+// A low-pass of 1 kohm and 100 nF, driven by an ac stimulus of 1 V. By hand:
+//
+//   H(f) = 1 / (1 + j f/fc)      fc = 1 / (2 pi R C) = 1591.549430918953 Hz
+//   H(fc)    = 1 / (1 + j)       = 0.5 - 0.5 j
+//   H(10 fc) = (1 - 10 j) / 101
+//! analysis ac
+//! solve
+//! bias V(gnd) = 0
+//! print none
+//! acsol (out) f=1591.549430918953 re=0.5 im=-0.5
+//! acsol (out,gnd) f=15915.49430918953 re=9.900990099e-3 im=-9.900990099e-2
+`include "disciplines.vams"
+
+module ac(in, out, gnd);
+  inout in, out, gnd;
+  electrical in, out, gnd;
+  parameter real r = 1k from (0:inf);
+  parameter real c = 100n from (0:inf);
+  analog begin
+    V(in, gnd) <+ ac_stim("ac", 1);
+    I(in, out) <+ V(in, out) / r;
+    I(out, gnd) <+ c * ddt(V(out, gnd));
+  end
+endmodule

@@ -1,0 +1,29 @@
+//@ check: osdi
+//@ revisions: inside model instance integer both
+//@[inside] eval: a=0.7 b=0.1 r=50 inst.gain=3
+//@[model] run: a=0.7 r=-5
+//@[model] exit: 3
+//@[instance] run: a=0.7 r=50 inst.r=0
+//@[instance] exit: 3
+//@[integer] run: a=0.7 gain=9
+//@[integer] exit: 3
+//@[both] run: a=0.7 r=-5 leak=1.5 inst.gain=0
+//@[both] exit: 3
+// Parameters outside their declared ranges, given by the simulator at run time. The
+// library must refuse them when it is set up, and say which parameter:
+//   model     on the model card: setup_model reports it (OsdiInitInfo: the fatal flag and
+//             an out-of-bounds error naming the model-side parameter id; a log line)
+//   instance  on the instance: setup_instance reports the instance-side id
+//   integer   an integer parameter (the simulator writes an int32_t into the slot)
+//   both      two bad model parameters are both reported; setup stops before the instance
+//   inside    values inside the ranges work, and the results equal the interpreter's
+// A range bound is excluded by `(` and included by `[`: r = 0 is outside (0:inf).
+`include "disciplines.vams"
+module ranged(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 100.0 from (0:inf);
+  parameter real leak = 0.0 from [0:1);
+  parameter integer gain = 1 from [1:8];
+  analog I(a, b) <+ gain * V(a, b) / r + leak * 1u * V(a, b);
+endmodule

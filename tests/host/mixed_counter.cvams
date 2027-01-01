@@ -1,0 +1,20 @@
+// A Verilog-AMS module whose digital behaviour shares nothing with its analog part: one model
+// with both (ABI 17). The host's actions are those of the analog part; after the word `digital`
+// those of the event-driven digital one, whose ports leave out the electrical one. q starts x:
+// `q <= ~q` stays x, as under `vera --run`, until the reset.
+//@ host[analog]: x.out=2.5 eval
+//@ host[ports]: digital ports
+//@ host[count]: digital set rst 0 set clk 0 run 0 get q set clk 1@1 set clk 0@2 next run 2 get q set rst 1@3 set rst 0@4 set clk 1@5 run 5 get q
+`include "disciplines.vams"
+`timescale 1ns/1ns
+module mixed_counter(out, clk, rst, q);
+  inout out;
+  electrical out;
+  input clk, rst;
+  output q;
+  reg q;
+  analog I(out) <+ V(out) / 50.0;
+  always @(posedge clk or posedge rst)
+    if (rst) q <= 0;
+    else q <= ~q;
+endmodule

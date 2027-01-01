@@ -1,0 +1,93 @@
+(root
+  (module m
+    (var real
+      (ident a)
+      (ident b)
+      (ident c)
+      (ident d))
+    (analog
+      (block
+        (assign
+          (ident a)
+          (binary +
+            (int 1)
+            (binary *
+              (int 2)
+              (int 3))))
+        (assign
+          (ident a)
+          (binary *
+            (binary +
+              (int 1)
+              (int 2))
+            (int 3)))
+        (assign
+          (ident a)
+          (binary **
+            (binary **
+              (int 2)
+              (int 3))
+            (int 2)))
+        (assign
+          (ident a)
+          (binary -
+            (binary -
+              (ident a)
+              (ident b))
+            (ident c)))
+        (assign
+          (ident a)
+          (binary +
+            (unary -
+              (ident b))
+            (unary !
+              (ident c))))
+        (assign
+          (ident a)
+          (binary ||
+            (binary &&
+              (binary <
+                (ident a)
+                (ident b))
+              (binary >=
+                (ident c)
+                (ident d)))
+            (binary ==
+              (ident a)
+              (ident d))))
+        (assign
+          (ident a)
+          (ternary
+            (binary >
+              (ident b)
+              (int 0))
+            (ident c)
+            (ternary
+              (binary >
+                (ident d)
+                (int 0))
+              (int 1)
+              (int 2))))
+        (assign
+          (ident a)
+          (binary +
+            (binary +
+              (call pow
+                (ident b)
+                (int 2))
+              (binary *
+                (call sin
+                  (ident c))
+                (call $temperature)))
+            (call $vt
+              (int 300))))
+        (assign
+          (ident a)
+          (binary |
+            (binary &
+              (ident b)
+              (ident c))
+            (binary ^
+              (ident d)
+              (unary ~
+                (ident a)))))))))

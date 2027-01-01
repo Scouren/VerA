@@ -1,0 +1,31 @@
+//@ args: --run
+// Parameters of a named block and of an analog function (block item declarations): constants
+// of that scope that shadow the module's; `block.name` reads a named block's variable or
+// parameter from outside it (LRM 6.7).
+//! analysis static
+`include "disciplines.vams"
+module block_params(p);
+  inout p;
+  electrical p;
+  parameter real k = 2.0;
+  real y, outside, outsideParam;
+  analog function real scaled;
+    input x;
+    real x;
+    parameter real k = 99.0;
+    scaled = x * k;
+  endfunction
+  analog begin
+    begin : blk
+      parameter integer n = 3;
+      (* desc = "local" *) parameter real g = k * n;
+      real v = 1.5;
+      v = v * g;
+    end
+    y = scaled(1.0);
+    outside = blk.v;
+    outsideParam = blk.g;
+    $strobe("y=%g k=%g outside=%g g=%g", y, k, outside, outsideParam);
+    I(p) <+ V(p);
+  end
+endmodule

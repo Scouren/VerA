@@ -1,0 +1,41 @@
+(root
+  (module leaf
+    (ports
+      (ident a)
+      (ident b))
+    (port inout
+      (ident a)
+      (ident b))
+    (params parameter
+      (modifier real)
+      (param r
+        (int 1))))
+  (module top
+    (ports
+      (ident x)
+      (ident y))
+    (port inout
+      (ident x)
+      (ident y))
+    (params parameter
+      (modifier real)
+      (param scale
+        (int 2)))
+    (instance leaf
+      (inst first
+        (ident x)
+        (ident y)))
+    (instance leaf
+      (overrides
+        (override r
+          (binary *
+            (ident scale)
+            (int 3))))
+      (inst second
+        (ident y)
+        (ident x)))
+    (instance leaf
+      (overrides)
+      (inst third
+        (ident x)
+        (ident y)))))

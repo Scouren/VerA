@@ -1,0 +1,156 @@
+# What a change has to pass before it goes to main; the release runs the same (release.yml).
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Every check of the repository, with the compiler and the LLVM that its counted baselines were made with.
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop -c ./check.sh
+      - if: failure()
+        run: tail -50 build/check-build.log
+
+  # The tests on 64-bit ARM (the counted baselines are x86-64's).
+  arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix develop -c sh -c 'cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build'
+      - run: nix develop -c build/vera-unittests
+      - if: ${{ !cancelled() }}
+        run: nix develop -c build/vera-test --root .
+      - if: ${{ !cancelled() }}
+        run: nix develop -c build/vera-test --exe-vs-run --root .
+      - if: ${{ !cancelled() }}
+        run: nix develop -c sh -c 'for route in run exe lib osdi; do build/vera-test --cases $route --root . || exit 1; done'
+      - if: ${{ !cancelled() }}
+        run: nix develop -c python3 tools/expression_fuzz.py --wide --vera build/vera --seeds 1..40 -j 4
+
+  # The package of the flake; its install check runs and compiles docs/examples.
+  nix:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    name: nix (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+      - run: nix flake check -L
+
+  # What a release ships, built on the oldest Linux that is supported.
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { cpu: x86_64, runner: ubuntu-24.04 }
+          - { cpu: aarch64, runner: ubuntu-24.04-arm }
+    name: package (${{ matrix.cpu }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir out
+          docker run --rm -v "$PWD:/vera:ro" -v "$PWD/out:/out" -e VERA_COMMIT=$(git rev-parse --short=8 HEAD) ubuntu:22.04 sh /vera/tools/release/stage.sh
+      - uses: cachix/install-nix-action@v31
+      - run: nix shell nixpkgs#nfpm -c tools/release/pack.sh out ${{ matrix.cpu }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.cpu }}
+          path: |
+            out/vera-v*.tar.gz
+            out/vera_*.deb
+            out/vera-*.rpm
+            out/vera-*.pkg.tar.zst
+
+  # Each package by the package manager of its system; the examples then run, and compiled they print the same.
+  install:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: "ubuntu:22.04", cpu: x86_64, runner: ubuntu-24.04 }
+          - { system: "ubuntu:24.04", cpu: x86_64, runner: ubuntu-24.04 }
+          - { system: "debian:12", cpu: x86_64, runner: ubuntu-24.04 }
+          - { system: "fedora:latest", cpu: x86_64, runner: ubuntu-24.04 }
+          - { system: "archlinux:latest", cpu: x86_64, runner: ubuntu-24.04 }
+          - { system: "ubuntu:24.04", cpu: aarch64, runner: ubuntu-24.04-arm }
+          - { system: "fedora:latest", cpu: aarch64, runner: ubuntu-24.04-arm }
+    name: install (${{ matrix.system }}, ${{ matrix.cpu }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ matrix.cpu }}
+          path: out
+      - run: docker run --rm -v "$PWD:/vera:ro" ${{ matrix.system }} sh /vera/tools/release/try.sh /vera/out
+
+  # Every command that the user documentation shows is run again, with the packaged compiler.
+  docs:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-x86_64
+          path: out
+      - run: sudo apt-get install -y ./out/vera_*.deb clang
+      - uses: cachix/install-nix-action@v31
+      - run: nix shell nixpkgs#ngspice -c python3 tools/doctest.py --vera /usr/bin/vera   # (Ubuntu's ngspice is too old for OSDI 0.4)
+      - run: nix shell nixpkgs#mdbook -c mdbook build docs/user
+      - uses: actions/upload-artifact@v4
+        with:
+          name: book
+          path: docs/user/book/
+
+  # The VAMS Conformance Suite, by its own harness. What fails is listed with its reason in docs/conformance/suite.md.
+  conformance:
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Scouren/Conformance-Suite
+          ref: 23252985ddca3b9eb82fbe791d11f113c28c03ee
+          path: suite
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-x86_64
+          path: out
+      - run: sudo apt-get install -y ./out/vera_*.deb
+      - run: |
+          SUITE=$PWD/suite JOBS=4 sh tools/conformance/suite.sh /usr/bin/vera result.tsv tests/verilog tests/verilog-a tests/verilog-ams tests/spice || true
+          cut -f1,2 result.tsv | awk '{n[$1]++} END {for (k in n) print k, n[k]}'
+          [ "$(grep -c '^PASS\|^FAIL\|^SKIP' result.tsv)" = 4091 ]
+          awk -F'\t' '$1 == "FAIL" {print $2}' result.tsv | sort > failed
+          cut -f1 docs/conformance/suite.tsv | grep -v '^ivtest/\|^ispras-1364/' | sort > known
+          diff known failed

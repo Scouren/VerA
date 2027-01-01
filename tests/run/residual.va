@@ -1,0 +1,11 @@
+//@ args: --run
+// Without `//! print none` every point prints the unknowns, the residual (the flow that
+// leaves each node through the module) and the non-zero Jacobian entries.
+//! bias V(p) = 1
+`include "disciplines.vams"
+module residual(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  analog I(p, n) <+ V(p, n) / r;
+endmodule

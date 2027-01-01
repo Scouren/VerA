@@ -1,0 +1,16 @@
+// The circuit of host.c as a source of its own, for `vera --run`.
+`include "diode.va"
+
+module circuit(in, gnd);
+  inout in, gnd;
+  electrical in, gnd, a;
+  diode #(.rs(10)) d(a, gnd);
+  analog begin
+    I(in, a) <+ V(in, a) / 1k;
+    $strobe("V(a) = %.6f V, V(ai) = %.6f V, I = %.3f uA", V(a), V(d.ai), V(in, a) / 1k * 1e6);
+  end
+endmodule
+
+//! bias V(in) = 1, V(gnd) = 0
+//! solve
+//! print none

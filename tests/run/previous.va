@@ -1,0 +1,24 @@
+//@ args: --run
+// $prev(e), VerA 0.23's: the value of e at the last accepted point, 0 before the first. A call that does not run at a point loses
+// nothing: the value is kept where it is computed. What the card gives is its own past.
+//! param r = 2.0
+//! time 0, 1, 2, 3
+//! wave V(a) = 1, 3, 4, 8
+`include "disciplines.vams"
+module previous(a);
+  inout a;
+  electrical a;
+  parameter real r = 1.0;
+  real square, late, sum, started;
+  analog begin
+    square = V(a) * V(a);
+    if (started == 0.0)
+      late = -1.0;
+    else
+      late = $prev(square);   // asked for from the second point on
+    if (V(a) > 3.5) sum = V(a) + $prev(V(a)); else sum = 0.0;
+    started = 1.0;
+    $strobe("v=%g prev=%g square before=%g twice=%g sum=%g card=%g", V(a), $prev(V(a)), late, $prev(square), sum, $prev(2 * r));
+    I(a) <+ V(a) * $prev(square) / r;
+  end
+endmodule

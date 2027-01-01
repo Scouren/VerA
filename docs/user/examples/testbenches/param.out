@@ -1,0 +1,14 @@
+$ vera --run --param r=4000 residual.va
+=== residual ===
+--- point 0 ---
+  x[p] = 1.000000e0
+  x[n] = 0.000000e0
+  res[p] = 2.500000e-4
+    d res[p]/d x[p] = 2.500000e-4
+    d res[p]/d x[n] = -2.500000e-4
+  res[n] = -2.500000e-4
+    d res[n]/d x[p] = -2.500000e-4
+    d res[n]/d x[n] = 2.500000e-4
+$ vera --run --param r=4k residual.va
+vera: --param expects <name>=<number>, got `r=4k`
+(exit 2)

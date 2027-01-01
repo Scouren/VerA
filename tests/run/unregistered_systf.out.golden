@@ -1,0 +1,24 @@
+=== unregistered_systf ===
+--- point 0 ---
+  x[p] = 0.000000e0
+e=1 curr=5 seq=3
+  res[p] = 0.000000e0
+    d res[p]/d x[p] = 1.000000e0
+--- diagnostics ---
+warning[VA0636]: no VPI application registered the analog system function `$p03_env`
+  --> tests/run/unregistered_systf.va:15:15
+   |
+15 |     e = 1.0 + $p03_env(V(p), 2.0);
+   |               ^^^^^^^^ a user-defined system function (LRM 2.8.3): without an application its value is 0.0
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+warning[VA0636]: no VPI application registered the analog system task `$resistor`
+  --> tests/run/unregistered_systf.va:16:5
+   |
+16 |     $resistor(curr, V(p), 1k);
+   |     ^^^^^^^^^ a user-defined system task (LRM 2.8.3): without an application the call does nothing
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+warning: `tests/run/unregistered_systf.va`: 2 warnings

@@ -1,0 +1,7 @@
+$ vera --run --param rs=100 nmos1.va
+vgs = 0.4 V  vds = 0.5 V  ids = 0.00000e+00 A
+vgs = 0.4 V  vds = 1.0 V  ids = 0.00000e+00 A
+vgs = 0.4 V  vds = 2.0 V  ids = 0.00000e+00 A
+vgs = 1.5 V  vds = 0.5 V  ids = 3.44336e-04 A
+vgs = 1.5 V  vds = 1.0 V  ids = 4.63406e-04 A
+vgs = 1.5 V  vds = 2.0 V  ids = 4.71675e-04 A

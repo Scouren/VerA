@@ -1,0 +1,6 @@
+error[VA0318]: a non-blocking assignment (`<=`) is not allowed in an analog block
+  --> tests/sema/mixed_signal.vams:13:7
+   |
+13 |     x <= 1.0;                         //~ ERROR VA0318
+   |       ^^ analog code assigns with `=`
+

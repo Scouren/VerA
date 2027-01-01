@@ -1,0 +1,14 @@
+//@ stage: sema
+//@ revisions: default promoted silenced
+//@[promoted] args: -Werror=unused
+//@[silenced] args: -Wno-unused
+// The same warning as a warning, as an error (-Werror=<group>) and switched off.
+module m;
+  real leftover;                      //[default]~ WARN VA0315
+                                      //[promoted]~^ ERROR VA0315
+  real used;
+  analog begin
+    leftover = 1.0;
+    used = used + 1.0;
+  end
+endmodule

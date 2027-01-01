@@ -1,0 +1,237 @@
+//@ check: cases
+// Integer expressions of analog code: width, signedness and value (LRM 3.2, 4.2; IEEE 1364-2005
+// 3.5.1, 5.4, 5.5). Every expected value follows from the rule, not from a run.
+`include "disciplines.vams"
+`define I(n,g,w) begin i = (g); $strobe("%s ok=%0d got=%0d want=%0d", n, i == (w), i, w); end
+`define R(n,g,w) begin x = (g); $strobe("%s ok=%0d got=%.17g want=%.17g", n, x == (w), x, w); end
+`define T(n,g,w) $strobe("%s ok=%0d want=%0d", n, ((g) ? 1 : 0) == (w), w);
+`define S(n,f,g,w) begin $sformat(s, f, g); $strobe("%s ok=%0d got=[%s] want=[%s]", n, s == (w), s, w); end
+
+//= real_out_of_range ok -x verilog-a
+//! solve
+// The LRM says nothing about a real that no integer of 32 bits holds (docs/standard.md): the nearest one, whether the compiler or the device
+// converts it. A whole number of at most 64 bits as an integer parameter keeps its low 32 bits.
+module m(p); inout p; electrical p; integer i; real x; parameter integer big = 1e300, low = -1e300, pattern = 4294967295.0; localparam integer half = 5e9 + 0.5;
+analog begin V(p) <+ 1; `I("parameter", big, 2147483647) `I("negative", low, -2147483647 - 1) `I("pattern", pattern, -1) `I("fraction", half, 2147483647)
+  `I("constant", 1e300, 2147483647) `I("computed", 1e300 * V(p), 2147483647) `I("computed, negative", -1e300 * V(p), -2147483647 - 1) end endmodule
+
+//= comparison_is_an_integer ok -x verilog-a
+//! solve
+// LRM 4.2.1, 4.2.5: the result of a relational or logical operator is an integer value, 0 or 1 (`foo - (1 < a)`
+// subtracts zero or one from foo).
+module m(p); inout p; electrical p; integer i, a, b; real x, r;
+analog begin a = 3; b = 2; r = 1.5;
+  `R("negative factor", -5 * (a > b), -5.0)
+  `R("factor on the right", (a > b) * -5, -5.0)
+  `R("of reals", -5 * (r > 1.0), -5.0)
+  `R("a false one", -5 * (r < 1.0), 0.0)
+  `R("of an and", -5 * (a > b && r > 1.0), -5.0)
+  `R("of an or", -5 * (a < b || r), -5.0)
+  `R("of a not", -5 * !(a < b), -5.0)
+  `R("joined bit by bit", -5 * ((a > b) & (r > 1.0)), -5.0)
+  `R("negated", -(a > b), -1.0)
+  `R("negated product", -(5 * (r > 1.0)), -5.0)
+  `R("sum", -5 + (a > b), -4.0)
+  `R("difference", (a > b) - (a > 1) - 1, -1.0)
+  `R("count", (a > b) + (a >= b) + !(a == b), 3.0)
+  `R("quotient", -5 / (a > b), -5.0)
+  `R("remainder", -5 % ((a > b) + 1), -1.0)
+  `R("complement", ~(a > b), -2.0)
+  `R("arms", r > 1.0 ? -3 : (a > b), -3.0)
+  `R("chosen comparison", -5 * (r > 1.0 ? (a > b) : (a < b)), -5.0)
+  `R("of 64 bits", -5 * (64'h100000000 > 64'h1), -5.0)
+  `R("with a real", -5.0 * (a > b), -5.0)
+  `R("integer to real", 0.5 + -5 * (a > b), -4.5)
+  `T("compared itself, unsigned (1364 5.5.1)", (a < 0) < -2, 1)
+  `T("signed sum compared", -5 + (a > b) < 0, 1)
+  `I("assigned to an integer", -5 * (a > b), -5)
+  `I("concatenated, one bit each", {a > b, a < b, 1'b1}, 5)
+  V(p) <+ 0.0;
+end endmodule
+
+//= comparison_as_an_argument ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p; integer i, a, b; real x, r;
+analog function real twice; input v; real v; twice = 2 * v; endfunction
+analog function integer plain; input v; integer v; plain = v; endfunction
+analog begin a = 3; b = 2; r = 1.5;
+  `R("real argument", twice(-5 * (a > b)), -10.0)
+  `R("integer argument", plain(-5 * (r > 1.0)), -5.0)
+  `R("built-in", abs(-5 * (a > b)), 5.0)
+  `R("of two", min(-5 * (r > 1.0), 1.0), -5.0)
+  `R("real function", exp(-(a > b)), exp(-1.0))
+  V(p) <+ 0.0;
+end endmodule
+
+//= comparison_in_a_parameter ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p;
+parameter integer a = 3; parameter real v = 1.5;
+parameter real c1 = -5 * (3 > 2), c2 = -5 * (a > 2), c3 = -5 * (v > 1.0), c4 = -(a > 2 && v > 1.0), c5 = -5 * |3'b100, c6 = -5 * &3'b111;
+parameter c7 = 3 > 2, c8 = -5 * c7;
+integer i; real x;
+analog begin
+  `R("of constants", c1, -5.0) `R("of an integer parameter", c2, -5.0) `R("of a real parameter", c3, -5.0) `R("of an and", c4, -1.0)
+  `R("reduction or: one bit, unsigned (LRM 4.2.10, 1364 5.1.11)", c5, 4294967291.0) `R("reduction and", c6, 4294967291.0) `R("in an untyped parameter", -5 * c7, -5.0) `R("... and from it", c8, -5.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= comparison_in_a_contribution ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p, q, s; integer i; real x;
+analog begin V(p) <+ 2.0; V(q) <+ -5 * (V(p) > 1.0); V(s) <+ -(V(p) > 1.0) * V(p);
+  `R("product", V(q), -5.0) `R("sign", V(s), -2.0)
+end endmodule
+
+//= integer_is_32_bits ok -x verilog-a
+//! solve
+// LRM 3.2: -2^31 to 2^31-1; what is beyond keeps its low 32 bits.
+module m(p); inout p; electrical p; parameter integer big = 3000000000; parameter integer least = -2147483648;
+integer i, a; real x; string s;
+analog begin
+  a = 3000000000;
+  `R("a literal beyond 31 bits", a, -1294967296.0)
+  `T("is negative", a > 0, 0)
+  `R("in a parameter", big, -1294967296.0)
+  `R("least integer", least, -2147483648.0)
+  `R("least integer, literal", -2147483648, -2147483648.0)
+  a = 32'hffffffff;
+  `R("all ones", a, -1.0)
+  `S("shown", "%0d", a, "-1")
+  a = -7;
+  a = (a & 32'hffffffff) ^ 1'b0;
+  `R("through unsigned operators", a, -7.0)
+  `R("the literal itself", 3000000000, 3000000000.0)
+  `R("complement", ~32'hffffffff, 0.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= operand_context ok -x verilog-a
+//! solve
+// 1364 5.4.1, 5.5.2: an expression assigned to an integer has 32 bits; on its own it has the
+// width of its operands. One unsigned operand makes every operand unsigned.
+module m(p); inout p; electrical p; integer i, a; real x;
+analog begin a = -7;
+  `I("carry kept", 8'd200 + 8'd100, 300)
+  `R("carry lost", 8'd200 + 8'd100, 44.0)
+  `T("carry lost in a comparison", 8'd200 + 8'd100 > 8'd50, 0)
+  `I("signed operand zero-extended", 4'h8 * 8'shff, 2040)
+  `I("the same, negated", -(8'hff * 1'sh1), -255)
+  `I("signed only", 8'shff + 4'sh1, 0)
+  `I("complement, 32 bits", ~8'hff, -256)
+  `T("complement, 8 bits", ~8'hff, 0)
+  `R("8 bits shifted", 8'hff << 4, 240.0)
+  `I("32 bits shifted", 8'hff << 4, 4080)
+  `I("arms", a < 0 ? 16'shffff : 16'h0, 65535)
+  `I("unsigned quotient", (a / 2 + 32'h0) >> 28, 7)
+  `R("unsigned remainder", 32'hffffffff % 10, 5.0)
+  `T("unsigned order", a > 32'h1, 1)
+  `T("signed order", a > 32'sh1, 0)
+  `R("unsigned difference", 32'h1 - 4'sh8, 4294967289.0)
+  `I("power of the left operand's width", (8'd2 ** 8'd8) + 1, 257)
+  `R("power on its own", 8'd2 ** 8'd8, 0.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= constants_and_run_time_agree ok -x verilog-a
+//! solve
+// The same expressions as parameter values and computed from variables.
+module m(p); inout p; electrical p;
+parameter integer c1 = 4'h8 * 8'shff, c2 = (-3 >> 31) ? 16'shffff : 16'h8000, c3 = -8 >>> 1, c4 = (-8 >>> 1) | 32'h0;
+parameter real r1 = -5 * (3 > 2), r2 = 8'd200 + 8'd100, r3 = 32'hffffffff, r4 = (-33 + 0) / 3;
+parameter u = 32'hffffffff;
+integer i, a, b, c; real x;
+analog begin a = -3; b = 2; c = 3;
+  `I("product", 4'h8 * 8'shff, c1) `I("arms", (a >> 31) ? 16'shffff : 16'h8000, c2)
+  `I("c1", c1, 2040) `I("c2", c2, 65535) `I("signed >>>", c3, -4) `I("unsigned >>>", c4, 1073741824 - 4 + 1073741824)
+  `R("comparison", -5 * (c > b), r1) `R("sum", 8'd200 + 8'd100, r2) `R("unsigned", 32'hffffffff, r3) `R("r3", r3, 4294967295.0)
+  `R("an untyped parameter keeps the signedness of its value", u, 4294967295.0)
+  `R("r4", r4, -11.0)
+  V(p) <+ 0.0;
+end endmodule
+
+//= shown_as_written ok -x verilog-a
+//! solve
+// 1364 17.1.1.2: a decimal field is as wide as the largest value of the expression, an unsigned one shows no sign.
+module m(p); inout p; electrical p; integer a; string s;
+analog begin a = -1;
+  `S("unsigned literal", "%0d", 32'hffffffff, "4294967295")
+  `S("unsigned expression", "%0d", a & 32'hffffffff, "4294967295")
+  `S("signed", "%0d", a, "-1")
+  `S("four bits", "%d", 4'd9 + 4'd1, "10")
+  `S("a comparison", "%d", a < 0, "1")
+  `S("one signed bit", "%d", 1'sb0, " 0")
+  `S("one signed bit set", "%d", 1'sb1, "-1")
+  V(p) <+ 0.0;
+end endmodule
+
+//= short_circuit_constant ok -x verilog-a
+//! solve
+// LRM 4.2.3: the operand that && and || do not need is not evaluated, nor are its errors.
+module m(p); inout p; electrical p; parameter integer z = 0 && (1 / 0), y = 1 || (1 % 0), w = 1 ? 3 : 1 / 0; integer i;
+analog begin `I("and", z, 0) `I("or", y, 1) `I("arm", w, 3) V(p) <+ 0.0; end endmodule
+
+//= rej_constant_division reject VA0402 -x verilog-a
+module m(p); inout p; electrical p; parameter integer z = 1 && (1 / 0); analog V(p) <+ z; endmodule
+
+//= index_adds_variables ok -x verilog-a
+//! solve
+// An index whose call keeps a hidden seed variable.
+module m(p); inout p; electrical p; integer a[0:2], i, k;
+analog begin
+  for (k = 0; k < 3; k = k + 1) a[k] = 4;
+  a[abs($random(9)) % 3] = 4;
+  `I("element", a[abs($random(7)) % 3], 4)
+  V(p) <+ 0.0;
+end endmodule
+
+//= rej_replication_count reject VA0633 -x verilog-a
+module m(p); inout p; electrical p; integer i; analog begin i = {1e300{1'b1}}; V(p) <+ i; end endmodule
+
+//= ranged_parameter_cuts_the_card ok -x verilog-a
+//! solve
+//! param narrow = 255
+//! param signs = 9
+// IEEE 1364-2005 12.2: a parameter with a range converts every value it is given to that range.
+module m(p); inout p; electrical p; parameter [3:0] narrow = 1; parameter signed [3:0] signs = 1; integer i; real x;
+analog begin `I("four bits", narrow + 0, 15) `R("alone", narrow, 15.0) `I("signed", signs + 0, -7) `I("bits", $clog2(narrow), 4) V(p) <+ 0.0; end endmodule
+
+//= clog2_reads_the_bits ok -x verilog-a
+//! solve
+// IEEE 1364-2005 17.11.1: the argument is an expression of its own; its bits are the number.
+module m(p); inout p; electrical p; integer i;
+analog begin `I("a signed quotient", $clog2((4'sh7 + 4'sh1) / 4'sh2), 4) `I("an unsigned one", $clog2((4'sh7 + 4'sh1) / 4'h2), 2) V(p) <+ 0.0; end endmodule
+
+//= remainder_has_no_negative_zero ok -x verilog-a
+//! solve
+// LRM 3.2: an integer is a two's complement number, which has one zero.
+module m(p); inout p; electrical p, q; parameter real c = -33 % 3; integer i, j; real x; string s;
+analog begin V(q) <+ 3; j = V(q); i = -11 * j;
+  x = i % 3; `T("by a literal", 1.0 / x > 0, 1)
+  x = i % j; `T("by a variable", 1.0 / x > 0, 1)
+  x = i % -2147483648; x = x + 33; `T("by the least integer", x == 0, 1)
+  x = c; `T("in a parameter", 1.0 / x > 0, 1)
+  x = -(i - i); `T("negated zero", 1.0 / x > 0, 1)
+  x = i * 0; `T("product", 1.0 / x > 0, 1)
+  x = -1 / j; `T("quotient", 1.0 / x > 0, 1)
+  `S("shown", "%g", (i % 3) * 1.0, "0")
+  V(p) <+ 0.0;
+end endmodule
+
+//= time_variables ok -x verilog-a
+// 1364 4.9: a `time` holds unsigned integers of 64 bits
+//! solve
+//! time 0, 1, 2
+`define T(n,g,w,t) $strobe("%s ok=%0d got=%.17g want=%.17g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+module m(p); inout p; electrical p; time t, many[0:2], sum; time start = 64'd5000000007; integer i, hit, back; real r; string s;
+  analog begin V(p) <+ 0;
+    t = 5000000000.0; `T("a real", t, 5e9, 0) t = t * 4; `T("product", t, 2e10, 0)
+    t = -1; `T("unsigned", t, 1.8446744073709552e19, 0) `T("compared", t > 0, 1, 0) `T("half", t / 2 == 64'h7fffffffffffffff, 1, 0)
+    for (i = 0; i < 3; i = i + 1) many[i] = start + i; `T("array", many[2] - 5000000000, 9, 0)
+    t = 0; t[40] = 1; t[3] = 1; `T("bits", t, 1099511627784.0, 0) `T("one bit", t[40], 1, 0) `T("part", t[41:36], 16, 0) t[40] = 0; `T("cleared", t, 8, 0)
+    sum = sum + 64'd3000000000; `T("kept", sum, 3e9 * ($abstime + 1), 0)
+    t = {32'd1, 32'd2, 32'd3}; `T("cut", t == 64'h2_0000_0003, 1, 0) back = t; `T("to an integer", back, 3, 0)
+    hit = 0; case (many[1]) 64'd5000000008: hit = 1; default: hit = 2; endcase `T("case", hit, 1, 0)
+    $sformat(s, "%d %0d %h", start, start, start); $strobe("shown ok=%0d [%s]", s == "          5000000007 5000000007 000000012a05f207", s);
+    if (many[0]) hit = 7; `T("truth", hit, 7, 0) r = start; `T("initial", r, 5000000007.0, 0)
+  end endmodule

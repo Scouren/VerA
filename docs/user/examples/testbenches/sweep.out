@@ -1,0 +1,4 @@
+$ vera --run sweep.va
+V(a,k) = 0.50 V  I(a,k) = 2.4856e-06 A
+V(a,k) = 0.60 V  I(a,k) = 1.1872e-04 A
+V(a,k) = 0.70 V  I(a,k) = 5.6703e-03 A

@@ -1,0 +1,7 @@
+t=0 v=0 idt=0.5 idtmod=0 delay=0 tran=0 slew=0 last=-1 ddx=0
+t=1 v=1 idt=1.5 idtmod=1 delay=0 tran=0 slew=0.5 last=0.5 ddx=3
+t=2 v=1 idt=2.5 idtmod=0 delay=0.5 tran=0 slew=1 last=0.5 ddx=3
+t=3 v=1 idt=3.5 idtmod=1 delay=1 tran=0.5 slew=1 last=0.5 ddx=3
+t=4 v=-1 idt=2.5 idtmod=0 delay=1 tran=1 slew=0.75 last=3.25 ddx=3
+t=5 v=-1 idt=1.5 idtmod=1 delay=0 tran=1 slew=0.5 last=3.25 ddx=3
+t=6 v=-1 idt=0.5 idtmod=0 delay=-1 tran=0 slew=0.25 last=3.25 ddx=3

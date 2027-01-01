@@ -1,0 +1,111 @@
+error[VA0201]: expected `)`, found `;`
+ --> tests/parser/verilog_recovery.v:4:31
+  |
+4 | module m (input a, output b, c;       //~ ERROR VA0201
+  |          - to match this `(`
+  |                               ^ expected `)` here
+  |
+  = help: fix-it: insert `)` at 4:31
+
+error[VA0201]: expected `]`, found identifier `w`
+ --> tests/parser/verilog_recovery.v:5:12
+  |
+5 |   wire [7:0 w;                        //~ ERROR VA0201
+  |        - to match this `[`
+  |            ^ expected `]` here
+  |
+  = help: fix-it: insert `]` at 5:12
+
+error[VA0202]: expected an expression, found `;`
+ --> tests/parser/verilog_recovery.v:6:11
+  |
+6 |   reg r = ;                           //~ ERROR VA0202
+  |           ^ an expression was expected here
+
+error[VA0201]: expected an identifier, found `=`
+ --> tests/parser/verilog_recovery.v:7:10
+  |
+7 |   assign = a;                         //~ ERROR VA0201
+  |          ^ expected an identifier here
+
+error[VA0201]: expected `)`, found identifier `u1`
+ --> tests/parser/verilog_recovery.v:9:15
+  |
+9 |   leaf #(.P(1) u1 (a);                //~ ERROR VA0201
+  |         - to match this `(`
+  |               ^ expected `)` here
+  |
+  = help: fix-it: insert `)` at 9:15
+
+error[VA0201]: expected `:`, found identifier `r`
+  --> tests/parser/verilog_recovery.v:11:16
+   |
+11 |     case (a) 1 r = 0; endcase         //~ ERROR VA0201
+   |                ^ expected `:` here
+
+error[VA0201]: expected `;`, found `)`
+  --> tests/parser/verilog_recovery.v:12:22
+   |
+12 |     for (r = 0; r < 1) r = 1;         //~ ERROR VA0201
+   |                      ^ expected `;` here
+   |
+   = help: fix-it: insert `;` at 12:22
+
+error[VA0202]: expected an expression, found `}`
+  --> tests/parser/verilog_recovery.v:13:10
+   |
+13 |     r = {};                           //~ ERROR VA0202
+   |          ^ a concatenation needs at least one expression
+
+error[VA0201]: expected `:`, found `;`
+  --> tests/parser/verilog_recovery.v:14:14
+   |
+14 |     r = a ? b;                        //~ ERROR VA0201
+   |              ^ expected `:` here
+
+error[VA0201]: expected `*)`, found identifier `r`
+  --> tests/parser/verilog_recovery.v:15:13
+   |
+15 |     (* attr r = 1;                    //~ ERROR VA0201
+   |     -- it starts here
+   |             ^ the attribute instance is not closed
+
+error[VA0201]: expected `join`, found keyword `end`
+  --> tests/parser/verilog_recovery.v:16:17
+   |
+16 |     fork r = 1; end                   //~ ERROR VA0201
+   |     ---- to match this keyword `fork`
+   |                 ^^^ expected `join` here
+
+error[VA0204]: expected a module item, found keyword `end`
+  --> tests/parser/verilog_recovery.v:17:3
+   |
+17 |   end                                 //~ ERROR VA0204
+   |   ^^^ not the start of a module item
+
+error[VA0201]: expected `endfunction`, found keyword `endmodule`
+  --> tests/parser/verilog_recovery.v:19:1
+   |
+18 |   function f; input x; f = x;
+   |   -------- to match this keyword `function`
+19 | endmodule                             //~ ERROR VA0201 expected `endfunction`
+   | ^^^^^^^^^ expected `endfunction` here
+
+error[VA0201]: expected `=`, found number `3`
+  --> tests/parser/verilog_recovery.v:22:14
+   |
+22 |     (a => b) 3;                       //~ ERROR VA0201
+   |              ^ expected `=` here
+
+error[VA0201]: expected a specify item: a path, a timing check, `specparam`, `pulsestyle_...` or `showcancelled`, found identifier `bogus`
+  --> tests/parser/verilog_recovery.v:23:5
+   |
+23 |     bogus;                            //~ ERROR VA0201
+   |     ^^^^^
+
+error[VA0201]: expected `table`, found keyword `endprimitive`
+  --> tests/parser/verilog_recovery.v:28:1
+   |
+28 | endprimitive                          //~ ERROR VA0201 expected `table`
+   | ^^^^^^^^^^^^
+

@@ -1,0 +1,62 @@
+warning[VA0315]: variable `r` is never read
+ --> tests/sema/jumps.va:8:8
+  |
+8 |   real r;                               //~ WARN VA0315
+  |        ^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+error[VA0318]: a `return` without a value is not allowed in analog function `f`
+  --> tests/sema/jumps.va:14:18
+   |
+14 |       if (x > 0) return;                //~ ERROR VA0318
+   |                  ^^^^^^
+   |
+   = note: in a function returning a value, the return statement shall have an expression of the correct type (LRM 5.11)
+
+error[VA0308]: type mismatch: expected an integer, found a string
+  --> tests/sema/jumps.va:15:14
+   |
+15 |       return "s";                       //~ ERROR VA0308
+   |              ^^^ the value `return` gives analog function `f`
+
+error[VA0318]: a `break` statement is not allowed in code outside a loop
+  --> tests/sema/jumps.va:19:5
+   |
+19 |     break;                              //~ ERROR VA0318
+   |     ^^^^^
+   |
+   = note: the continue and break statements can only be used in a loop (LRM 5.11)
+
+error[VA0318]: a `return` statement is not allowed in an analog block
+  --> tests/sema/jumps.va:20:5
+   |
+20 |     return 1;                           //~ ERROR VA0318
+   |     ^^^^^^
+   |
+   = note: `return` ends an analog function (LRM 5.11)
+
+error[VA0318]: a `continue` statement is not allowed in an analog for loop (a loop over a genvar)
+  --> tests/sema/jumps.va:22:21
+   |
+22 |       if (V(p) > 0) continue;           //~ ERROR VA0318
+   |                     ^^^^^^^^
+   |
+   = note: the continue and break statements cannot be used inside an analog for loop (LRM 5.11)
+
+error[VA0318]: a `disable` statement is not allowed in an analog statement that is not event-controlled
+  --> tests/sema/jumps.va:24:21
+   |
+24 |     if (V(p) > 1.0) disable top;        //~ ERROR VA0318
+   |                     ^^^^^^^
+   |
+   = note: in analog behaviour `disable` is only an event-controlled statement: `@(event) disable name;` (LRM A.6.4)
+
+error[VA0318]: `disable` of something that names no enclosing named block is not allowed in analog behaviour
+  --> tests/sema/jumps.va:25:29
+   |
+25 |     @(initial_step) disable r;          //~ ERROR VA0318
+   |                             ^
+   |
+   = note: `disable` names a named block (`begin : name`) that contains it (LRM 5.3, IEEE 1364-2005 10.3)
+

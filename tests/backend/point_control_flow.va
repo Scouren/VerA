@@ -1,0 +1,24 @@
+//@ check: backend
+//@ revisions: above below
+//@[above] eval: a=1.4 b=0.1
+//@[below] eval: a=0.2 b=0.6
+// Branches, phis and selects through the LLVM back end, on both sides of each condition.
+`include "disciplines.vams"
+module piecewise(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter integer mode = 2;
+  real v, i;
+  integer k;
+  analog begin
+    v = V(a, b);
+    k = mode * 3 / 2;
+    if (v > 0.5) begin
+      i = 2m * v;
+      if (v > 1.0) i = i + 1m * tanh(v - 1.0);
+    end else
+      i = 1m * v * abs(v) + min(v, 0.0) * 1u;
+    I(a, b) <+ i * k + (v > 0 ? pow(v, 1.5) : 0.0) * 1u;
+    I(b) <+ max(V(b), 0.3) * 1n + (k % 2) * 1p;
+  end
+endmodule

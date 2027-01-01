@@ -1,0 +1,123 @@
+//@ check: cases
+// Verilog-AMS LRM 3.3 (type string) and 3.2 (array initialisers) in both contexts and across them.
+// Expected values: the rules of the clause and of Table 3-3, by hand.
+`include "disciplines.vams"
+`define S(n,c) $display("%s ok=%0d", n, (c) ? 1 : 0);
+
+//= dig_ops ok
+module m; parameter string ps = "John"; string s, t="hi", e; string a[1:3]; integer i; reg w;
+ initial begin
+  `S("init", s == "" && t == "hi" && e == s)
+  s = "abc"; `S("eq", s == "abc" && s != "abd" && s != "ab" && s != "" && !(s == "ABC"))
+  `S("order", s < "abd" && s <= "abc" && "b" > s && !(s < "ab") && s >= "ab" && "Z" < s && !(s > s))
+  s = {s, "de", ps}; `S("cat", s == "abcdeJohn")
+  s = {"H", ""}; `S("literals", s == "H")
+  s = "hello\0world"; `S("nul", s == "helloworld")
+  i = 3; s = {i{"Hi"}}; `S("rep", s == "HiHiHi")
+  s = {2{s}}; `S("rep2", s == "HiHiHiHiHiHi")
+  s = {5{"Hi"}}; `S("rep3", s == "HiHiHiHiHi")
+  i = 0; s = {i{"Hi"}}; `S("rep0", s == "")
+  s = {s, "x"}; s = {t, s}; `S("cat3", s == "hix")
+  for (i=1;i<=3;i=i+1) a[i] = {ps, a[i], "."}; a[2] = {a[1], a[3]}; `S("arr", a[2] == "John.John.")
+  case (t) "ho": w = 0; "hi": w = 1; default: w = 0; endcase `S("case", w === 1)
+  s = w ? "yes" : t; `S("cond", s == "yes")
+  s <= "later"; `S("nb0", s == "yes") #1 `S("nb1", s == "later")
+ end endmodule
+
+//= dig_tasks ok
+module m; string s, t, f; integer i, n; initial begin t = "hi"; s = "";
+  $sformat(s, "%0d-%s", 42, t); `S("sformat", s == "42-hi")
+  $swrite(s, "%0d|", 7, t, "<"); `S("swrite", s == "7|hi<")
+  $sformat(s, "[%s][%4s][%0s]", t, t, ""); `S("widths", s == "[hi][  hi][]")
+  t = "%d%%"; $swrite(s, t, "x"); `S("no format", s == "%d%%x")
+  f = "%0d+%0d"; $sformat(s, f, 1, 2); `S("format variable", s == "1+2")
+  n = $sscanf("foo 12", "%s %d", s, i); `S("sscanf", n == 2 && s == "foo" && i == 12)
+  s = "0x 1f"; n = $sscanf(s, "0x %h", i); `S("source", n == 1 && i == 31)
+ end endmodule
+
+//= dig_long ok
+module m; string s; reg [23:0] r; integer i, k; initial begin s = "a"; for (i=0;i<12;i=i+1) s = {2{s}}; s = {s,"!"}; k = 0;
+  `S("4097", s == {{4096{"a"}},"!"} && s != {4096{"a"}} && s < "b") r = "hello"; `S("reg", r == "llo") end endmodule
+
+//= dig_event ok
+module m; string s; integer n; initial n = 0; always @(s) n = n + 1; initial begin #1 s = "a"; #1 s = "a"; #1 s = "b"; #1 `S("changes", n == 2) end endmodule
+
+//= dig_arrays ok
+module m; string names[1:3] = '{"first", "middle", "last"}; string paths[0:2][0:1] = '{ '{"dir1", "fileA"}, '{"dir2", "fileA"},'{"dir1","fileB"}};
+ integer k[0:1] = '{4,5}, z[3:0] = '{4{7}}, y[0:3] = '{2{1,2}}; real q[1:0]='{1.5,2.5};
+ initial #1 begin `S("names", names[1]=="first" && names[2]=="middle" && names[3]=="last") `S("paths", paths[0][0]=="dir1" && paths[0][1]=="fileA" && paths[1][0]=="dir2" && paths[2][1]=="fileB")
+  `S("ints", k[0]==4 && k[1]==5 && z[0]==7 && z[3]==7 && y[0]==1 && y[1]==2 && y[2]==1 && y[3]==2) `S("reals", q[1]==1.5 && q[0]==2.5) end endmodule
+
+//= shared ok
+// D2A, A2D, arrays both ways. s changes at 2 ns; the digital reads see the solution at their time (7.3.6.4).
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n,2n,3n,4n,5n
+`timescale 1ns/1ps
+module m(p); inout p; electrical p; string s, t, a[0:1], b[1:0]; integer k;
+initial begin s = "abc"; a[0]="x"; a[1]="y"; #2 s = {s, "xyz"}; a[1]="long one"; end
+initial begin #1.5 `S("t1", t == "one" && b[0] == "one0" && b[1] == "y") #1 `S("t2", t == "one" && b[1] == "long one") #2 `S("t4", t == "abcxyz!" && b[0] == "abcxyz!0") end
+analog begin V(p) <+ (s == "abcxyz"); k = $abstime*1e9; if ($abstime < 0.5n) t=""; else if ($abstime >= 3.9n) t = {s, "!"}; else t = "one"; b[0]={t,"0"}; b[1]=a[1];
+ if ($abstime == 1n) $strobe("d2a ok=%0d", s == "abc" && a[0] == "x" && a[1] == "y" && V(p) == 0);
+ if ($abstime == 3n) $strobe("d2a2 ok=%0d", s == "abcxyz" && a[0] == "x" && a[1] == "long one" && V(p) == 1); end endmodule
+
+//= shared_hier ok
+//! solve
+//! analysis tran
+//! print none
+//! time 0,1n,2n
+`timescale 1ns/1ps
+module c(p); inout p; electrical p; parameter string me = "?"; string s; initial #0.5 s = {me, me}; analog begin I(p) <+ V(p); if ($abstime == 2n) $strobe("%m ok=%0d", s == (me == "u" ? "uu" : "vv")); end endmodule
+module m(p); inout p; electrical p; c #(.me("u")) u(p); c #(.me("v")) v(p); endmodule
+
+//= rej_reg reject VA0308
+module m; string s; reg [7:0] r; initial r = s; endmodule
+//= rej_num reject VA0308
+module m; string s; initial s = 5; endmodule
+//= rej_vec reject VA0308
+module m; string s; reg [7:0] r; initial s = r; endmodule
+//= rej_add reject VA0308
+module m; string s; integer i; initial i = s + 1; endmodule
+//= rej_caseeq reject VA0308
+module m; string s; reg r; initial r = s === "a"; endmodule
+//= rej_nonconst_rep reject VA0308
+module m; reg [15:0] r; integer i; initial r = {i{"Hi"}}; endmodule
+//= rej_select reject VA0802
+module m; string s; reg r; initial r = s[0]; endmodule
+//= rej_if reject VA0308
+module m; string s; reg r; initial if (s) r = 1; endmodule
+//= rej_delay reject VA0308
+module m; string s; reg r; initial #(s) r = 1; endmodule
+//= rej_arg reject VA0806
+module m; string s; integer i; initial i = $clog2(s); endmodule
+//= rej_net reject VA0308
+module m; string s; wire w; assign w = s; initial s = ""; endmodule
+//= rej_mixcat reject VA0308
+module m; string s; initial s = {s, 8'd65}; endmodule
+//= rej_pattern_count reject VA0814
+module m; integer k[0:2] = '{1,2}; initial k[0] = 1; endmodule
+//= rej_pattern_nest reject VA0814
+module m; integer k[0:1] = '{'{1,2},3}; initial k[0] = 1; endmodule
+//= rej_pattern_scalar reject VA0814 alone -x verilog
+module m; integer k[0:1] = 5; initial k[0] = 1; endmodule
+
+//= string_operators_in_parameters ok -x verilog-a
+//! solve
+// LRM 3.3, Table 3-3, and 3.4: the operators of strings make constant expressions of string parameters.
+module m(p); inout p; electrical p;
+parameter string s = "abc"; parameter integer lt = s < "b", ge = s >= "abc", gt = "abd" > s, le = s <= "ab";
+parameter string f = {s, ".dat"}; parameter string g = {2{s}}; parameter string none = {0{s}};
+parameter integer same = {s, "x"} == "abcx"; localparam integer pick = f > "abc" ? 7 : 8;
+analog begin `S("lt", lt == 1) `S("ge", ge == 1) `S("gt", gt == 1) `S("le", le == 0) `S("concatenation", f == "abc.dat")
+  `S("replication", g == "abcabc") `S("no copy", none == "") `S("compared", same == 1) `S("chosen", pick == 7)
+  V(p) <+ 0.0; end endmodule
+
+//= string_condition_of_parameters ok -x verilog-a
+//! solve
+// LRM 4.5.15: a condition of constants may guard an analog operator, one of strings too.
+module m(p); inout p; electrical p; parameter string s = "ab"; real x;
+analog begin x = 0; if ({s, "c"} == "abc") x = ddt(2.0) + 1; `S("arm", x == 1) V(p) <+ 0.0; end endmodule
+
+//= rej_string_parameter_of_a_number reject VA0308 -x verilog-a
+module m(p); inout p; electrical p; parameter integer n = 1; parameter string f = {"a", n}; analog V(p) <+ 0.0; endmodule

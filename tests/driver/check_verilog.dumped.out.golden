@@ -1,0 +1,2 @@
+--- diagnostics ---
+vera: --dump=hir: this form exists for analog modules, `tests/driver/check_verilog.v` is Verilog

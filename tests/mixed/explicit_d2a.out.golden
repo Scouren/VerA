@@ -1,0 +1,8 @@
+t=0 da+db=0 s=0 low=0 k=0 seen=0 d=1
+unit 1e-09
+t=4e-09 da+db=13 s=7 low=10 k=0 seen=0 d=1
+  event 1: d=2
+  event 2: d=3
+  event 3: d=4
+t=1e-08 da+db=13 s=7 low=10 k=3 seen=234 d=4
+t=1.2e-08 da+db=13 s=7 low=10 k=3 seen=234 d=4

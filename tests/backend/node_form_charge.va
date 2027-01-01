@@ -1,0 +1,40 @@
+//@ check: backend
+//@ revisions: on off
+//@[on] eval: a=0.9 b=0.2 c=-0.3
+//@[off] eval: a=-0.4 b=0.2 c=0.3
+// The node form of every way a ddt() can sit linearly in a flow contribution: as a
+// term, negated, subtracted, scaled by a parameter expression (the factor moves under
+// the derivative: k * ddt(q) = ddt(k * q)), divided by one, and under a condition (a
+// conditional contribution carries the charge of the branch taken). The executable's
+// `--nodes` output (eval_nodes) is compared with the interpreter: current and charge per
+// node, dI/dV and dQ/dV per Jacobian entry, on both sides of the condition.
+`include "disciplines.vams"
+module charges(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real c1 = 2p from [0:inf);
+  parameter real c2 = 5p from [0:inf);
+  parameter real k = 3.0 from (0:inf);
+  real v, q1, q2, i1, i2;
+  analog begin
+    v = V(a, b);
+    q1 = c1 * v * (1.0 + 0.2 * v * v);
+    q2 = c2 * tanh(V(b, c));
+    I(a, b) <+ v * 1m + ddt(q1);
+    I(a, b) <+ -ddt(c1 * V(a));
+    I(b, c) <+ V(b, c) * 2m - ddt(q2) * (k + 1.0);
+    I(c) <+ ddt(c2 * V(c)) / k + k * 2.0 * ddt(q1) - 1u * V(c);
+    // An analog operator may not sit under a bias-dependent condition (VA0310), but its
+    // result may be used there; under a parameter-dependent condition it may sit itself.
+    i1 = ddt(c2 * V(a, c) * v);
+    i2 = ddt(c1 * V(a, c));
+    if (v > 0.5)
+      I(a, c) <+ 1u * v + i1;
+    else
+      I(a, c) <+ i2;
+    if (k > 2.0)
+      I(a) <+ ddt(c1 * V(a) * V(a));
+    else
+      I(a) <+ ddt(c2 * V(a));
+  end
+endmodule

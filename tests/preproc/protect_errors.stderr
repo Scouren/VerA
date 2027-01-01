@@ -1,0 +1,96 @@
+error[VA1508]: protected envelope: the viewport's object `nothere` is not declared in this envelope (IEEE 1364-2005 28.4.32)
+  --> tests/preproc/protect_errors.v:14:17
+   |
+14 | `pragma protect viewport=(object="nothere", access="read")   //~ ERROR VA1508 not declared in this envelope
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1505]: protected envelope: the md5 digest of the data_block does not match its digest_block: the protected text is corrupt
+  --> tests/preproc/protect_errors.v:28:17
+   |
+28 | `pragma protect digest_block    //~ ERROR VA1505 does not match
+   |                 ^^^^^^^^^^^^
+
+error[VA1506]: protected envelope: a decryption envelope holds only `pragma protect directives and their encoded blocks: this text is in clear (IEEE 1364-2005 28.1, 28.2.2)
+  --> tests/preproc/protect_errors.v:32:3
+   |
+32 |   reg in_clear;                 //~ ERROR VA1506 in clear
+   |   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1504]: protected envelope: the data_block decodes to 16 bytes, but its encoding says bytes=4 (IEEE 1364-2005 28.4.9)
+  --> tests/preproc/protect_errors.v:35:17
+   |
+35 | `pragma protect data_block      //~ ERROR VA1504 bytes=4
+   |                 ^^^^^^^^^^
+
+error[VA1504]: protected envelope: the data_block is not valid base64 text (IEEE 1364-2005 28.4.9)
+  --> tests/preproc/protect_errors.v:37:17
+   |
+37 | `pragma protect data_block      //~ ERROR VA1504 not valid base64
+   |                 ^^^^^^^^^^
+
+error[VA1501]: protected envelope: no key `nokey` for the data_block was provided (--protect-keys=<file> or --protect-key=nokey=<hex>)
+  --> tests/preproc/protect_errors.v:40:17
+   |
+40 | `pragma protect data_block      //~ ERROR VA1501 no key `nokey`
+   |                 ^^^^^^^^^^
+
+error[VA1503]: protected envelope: the data_method `aes128-cbc` is an optional method of IEEE 1364-2005 Table 28-3 that vera does not have; vera decrypts des-cbc and 3des-cbc
+  --> tests/preproc/protect_errors.v:43:17
+   |
+43 | `pragma protect data_block      //~ ERROR VA1503 aes128-cbc
+   |                 ^^^^^^^^^^
+
+error[VA1506]: protected envelope: `end_protected` without a `begin_protected` before it (IEEE 1364-2005 28.4)
+  --> tests/preproc/protect_errors.v:46:17
+   |
+46 | `pragma protect end_protected   //~ ERROR VA1506 without a `begin_protected`
+   |                 ^^^^^^^^^^^^^
+
+error[VA1500]: `pragma protect: `data_method` takes a string value (IEEE 1364-2005 28.4)
+  --> tests/preproc/protect_errors.v:47:17
+   |
+47 | `pragma protect data_method=des //~ ERROR VA1500 takes a string
+   |                 ^^^^^^^^^^^^^^^
+
+error[VA1500]: `pragma protect: `no_such_keyword` is not a protect pragma keyword (IEEE 1364-2005 28.4)
+  --> tests/preproc/protect_errors.v:48:17
+   |
+48 | `pragma protect no_such_keyword //~ ERROR VA1500 not a protect pragma keyword
+   |                 ^^^^^^^^^^^^^^^
+
+error[VA1508]: protected envelope: a viewport names an object of the envelope it is in; this one is outside any envelope (IEEE 1364-2005 28.4.32)
+  --> tests/preproc/protect_errors.v:49:17
+   |
+49 | `pragma protect viewport=(object="m", access="read")   //~ ERROR VA1508 outside any envelope
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1509]: an encryption envelope (`pragma protect begin`): vera provides no encryption service; encrypt the file with one, then compile the decryption envelope it writes (IEEE 1364-2005 28.2.1)
+  --> tests/preproc/protect_errors.v:50:17
+   |
+50 | `pragma protect begin           //~ ERROR VA1509 encryption envelope
+   |                 ^^^^^
+
+error[VA1507]: protected envelope: `runtime_license`: vera loads no license library that --license-library does not name, so the model is not licensed to run (IEEE 1364-2005 28.4.29)
+  --> tests/preproc/protect_errors.v:53:17
+   |
+53 | `pragma protect runtime_license=(library="x.so", entry="f", feature="g", match=1)   //~ ERROR VA1507 not licensed to run
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA1506]: protected envelope: this begin_protected has no end_protected (IEEE 1364-2005 28.4.3, 28.4.4)
+  --> tests/preproc/protect_errors.v:54:17
+   |
+54 | `pragma protect begin_protected //~ ERROR VA1506 has no end_protected
+   |                 ^^^^^^^^^^^^^^^
+
+error[VA1506]: protected envelope: a decryption envelope holds only `pragma protect directives and their encoded blocks: this text is in clear (IEEE 1364-2005 28.1, 28.2.2)
+  --> tests/preproc/protect_errors.v:55:1
+   |
+55 | endmodule                       //~ ERROR VA1506 in clear
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0101]: in protected text (the details are withheld: IEEE 1364-2005 clause 28)
+ --> tests/preproc/protect_errors.v:6:17
+  |
+6 | `pragma protect begin_protected
+  |                 ^^^^^^^^^^^^^^^ in the cleartext of this envelope
+

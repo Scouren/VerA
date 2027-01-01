@@ -1,0 +1,7 @@
+//@ dump: pp
+// `begin_keywords switches the reserved-word set for a region of the file.
+analog
+`begin_keywords "1364-2005"
+analog
+`end_keywords
+analog

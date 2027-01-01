@@ -1,0 +1,12 @@
+//@ dump: tokens
+// Every lexical category once: keywords, identifiers, numbers with SI scale factors,
+// strings, operators (longest match), system identifiers and directive tokens.
+module amp_1 ( in , out ) ;
+  parameter real gain = 4.7k ;   /* block
+                                    comment */
+  x = 12 + 1.5 - 1e-12 * 10f / 2_000 ** 3 % 7 ;
+  y = a<=b && c>=d || !e == f != g ;
+  z = p & q | r ^ ~s ;
+  I(out) <+ $temperature * `GAIN ;
+  s = "a \"quoted\" string" ;
+endmodule

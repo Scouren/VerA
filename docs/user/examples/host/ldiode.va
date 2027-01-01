@@ -1,0 +1,20 @@
+// diode.va with SPICE's junction limiting, and a series resistance that the card can turn into a short.
+`include "disciplines.vams"
+`include "constants.vams"
+
+module ldiode(a, k);
+  inout a, k;
+  electrical a, k, ai;
+  parameter real is = 1e-14 from (0:1];
+  parameter real n = 1.0 from [0.5:4];
+  parameter real rs = 10 from [0:inf);
+  real vte, vcrit, vd;
+  analog begin
+    vte = n * $vt;
+    vcrit = vte * ln(vte / (`M_SQRT2 * is));
+    vd = $limit(V(ai, k), "pnjlim", vte, vcrit);
+    I(ai, k) <+ is * (exp(vd / vte) - 1);
+    if (rs > 0) I(a, ai) <+ V(a, ai) / rs;
+    else V(a, ai) <+ 0;
+  end
+endmodule

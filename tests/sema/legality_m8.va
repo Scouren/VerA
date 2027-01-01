@@ -1,0 +1,31 @@
+//@ stage: sema
+// Assorted legality rules: system-function arguments (LRM 9.5, 9.17), analog functions
+// (4.7.1), null statements and block declarations (A.6), probe branches (5.4.2).
+`include "disciplines.vams"
+module legality(p, n);
+  inout p, n;
+  electrical p, n;
+  integer fd, k;
+  real r, x;
+  real exp;                                    //~ ERROR VA0635
+  analog function real f;                     //~ ERROR VA0638
+    input a;
+    f = a;
+  endfunction
+  analog begin
+    fd = $fopen("x.dat", "x");                 //~ ERROR VA0622
+    r = fd;
+    $fwrite(r, "%g", 1.0);                     //~ ERROR VA0308
+    k = $clog2(8.5);                           //~ ERROR VA0308
+    x = $limit(V(p), "pnjlim", 0.025);         //~ ERROR VA0309
+    x = $realtime;                             //~ ERROR VA0318
+    k = $sscanf("42", "%D", k);                //~ ERROR VA0604
+    $discontinuity(-2);                        //~ ERROR VA0622
+    $fatal(3, "x");                            //~ ERROR VA0622
+    $bound_step(-1n);                          //~ ERROR VA0622
+    x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
+    ;                                          //~ WARN VA0208
+    I(p, p) <+ 1m;                             //~ ERROR VA0304
+    I(p, n) <+ V(p, n) + f(x);
+  end
+endmodule

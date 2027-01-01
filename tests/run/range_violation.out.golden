@@ -1,0 +1,2 @@
+=== range_violation ===
+error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)

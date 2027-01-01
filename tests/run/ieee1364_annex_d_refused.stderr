@@ -1,0 +1,36 @@
+error[VA1100]: `default_decay_time`: a time or `infinite` follows (IEEE 1364-2005 Annex D.1)
+ --> tests/run/ieee1364_annex_d_refused.v:6:1
+  |
+6 | `default_decay_time //~ ERROR VA1100
+  | ^^^^^^^^^^^^^^^^^^^
+
+error[VA1100]: `default_decay_time`: a time or `infinite` follows (IEEE 1364-2005 Annex D.1)
+ --> tests/run/ieee1364_annex_d_refused.v:8:21
+  |
+8 | `default_decay_time soon //~ ERROR VA1100
+  |                     ^^^^
+
+error[VA1100]: `default_decay_time`: a time or `infinite` follows (IEEE 1364-2005 Annex D.1)
+ --> tests/run/ieee1364_annex_d_refused.v:9:21
+  |
+9 | `default_decay_time -3 //~ ERROR VA1100
+  |                     ^
+
+error[VA1100]: `default_trireg_strength`: an integer from 0 to 250 follows (IEEE 1364-2005 Annex D.2)
+  --> tests/run/ieee1364_annex_d_refused.v:11:26
+   |
+11 | `default_trireg_strength 251 //~ ERROR VA1100
+   |                          ^^^
+
+error[VA1100]: `default_trireg_strength`: an integer from 0 to 250 follows (IEEE 1364-2005 Annex D.2)
+  --> tests/run/ieee1364_annex_d_refused.v:12:26
+   |
+12 | `default_trireg_strength 1.5 //~ ERROR VA1100
+   |                          ^^^
+
+error[VA1100]: `delay_mode_zero`: it is written before the declaration of the module it controls (IEEE 1364-2005 Annex D)
+  --> tests/run/ieee1364_annex_d_refused.v:14:1
+   |
+14 | `delay_mode_zero //~ ERROR VA1100
+   | ^^^^^^^^^^^^^^^^
+

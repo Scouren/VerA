@@ -1,0 +1,48 @@
+module nonlinear  nets(a, b)  params()  states(1)
+  b0:
+    %0 = const 0
+    %1 = const 1e-12
+    %2 = potential a, b
+    %3 = const 1
+    %4 = mul %1, %2
+    %5 = const -1e-12
+    %6 = ddt %4, state0
+    %7 = add %3, %2
+    %8 = mul %6, %7
+    %9 = mul %1, %7
+    %10 = neg %6
+    %11 = mul %5, %7
+    contrib_flow a, b, %8
+    jac_resist @12, a, %6
+    jac_react @12, a, %9
+    jac_resist @12, b, %10
+    jac_react @12, b, %11
+    ret
+  batch: one instance per SIMD lane
+  node form: 3 nodes (2 nets, 0 branch flows, 1 implicit), 9 Jacobian entries (7 resistive, 2 reactive)
+    current into: a b ddt0
+    charge into: ddt0
+    (a, a)  resist:bias
+    (a, b)  resist:bias
+    (a, ddt0)  resist:bias
+    (b, a)  resist:bias
+    (b, b)  resist:bias
+    (b, ddt0)  resist:bias
+    (ddt0, a)  react:bias
+    (ddt0, b)  react:bias
+    (ddt0, ddt0)  resist:const
+module vsource  nets(a, b)  params()  states(0)
+  b0:
+    %0 = const 0
+    %1 = const 1.5
+    contrib_potential a, b, %1
+    ret
+  batch: one instance per SIMD lane
+  node form: 3 nodes (2 nets, 1 branch flows, 0 implicit), 5 Jacobian entries (5 resistive, 0 reactive)
+    current into: a b I(a,b)
+    charge into: -
+    (a, I(a,b))  resist:const
+    (b, I(a,b))  resist:const
+    (I(a,b), a)  resist:bias
+    (I(a,b), b)  resist:bias
+    (I(a,b), I(a,b))  resist:bias

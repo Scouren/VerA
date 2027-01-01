@@ -1,0 +1,24 @@
+error[VA0207]: a `wire`/`reg` declaration is not part of Verilog-A
+  --> tests/parser/language_modes.vams:11:3
+   |
+11 |   reg q;                              //[veriloga]~ ERROR VA0207
+   |   ^^^ this file is being compiled as Verilog-A
+   |
+   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
+
+error[VA0207]: an `always` block is not part of Verilog-A
+  --> tests/parser/language_modes.vams:12:3
+   |
+12 |   always @(posedge clk) q <= ~q;      //[veriloga]~ ERROR VA0207
+   |   ^^^^^^ this file is being compiled as Verilog-A
+   |
+   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
+
+error[VA0207]: a non-blocking assignment (`<=`) is not part of Verilog-A
+  --> tests/parser/language_modes.vams:12:27
+   |
+12 |   always @(posedge clk) q <= ~q;      //[veriloga]~ ERROR VA0207
+   |                           ^^ this file is being compiled as Verilog-A
+   |
+   = help: compile with `-x verilog` or `-x verilog-ams`, or give the file the matching extension (.v, .va, .vams)
+

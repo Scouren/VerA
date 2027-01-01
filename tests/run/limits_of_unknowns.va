@@ -1,0 +1,32 @@
+//@ args: --run
+// `//! limit` and `//! seed`: what a device of --emit=core makes of an iterate after the point before, and where it begins a cold
+// start (docs/core.md, Limits). By hand from ngspice's devsup.c and the MOS loads, for a PMOS transistor (type = -1, vto = 0.7 in its
+// frame, where every voltage below is counted):
+// [0] from 0 to vgs = 5, vds = 5, vbs = 0. DEVfetlim: off (0 < vto), rising past vto + 0.5: vgs = 1.2, and si goes along, to -3.8.
+//     The channel has 1.2 then, DEVlimvds leaves that (below 4). The bulk's leg to the source has -3.8 now against 0 before: in reverse
+//     DEVpnjlim stops at 2 * 0 - 1 = -1, but it is the raw 0 of the iterate that counts, so it stays 0 and the bulk goes with si.
+// [1] the same point again: nothing moves.
+// The cold start: vgs = 0.7 + 0.1, vds = 0.1, vbs = -1 from the gate, the lowest port, at 0.
+//! bias V(g) = -5.0, V(si) = 0.0, V(di) = -5.0, V(b) = 0.0
+//! print none
+//! seed V(g) = 0.0, V(si) = 0.8, V(di) = 0.7, V(b) = 1.8
+//! limit V(g) = 0, V(si) = 0, V(di) = 0, V(b) = 0 -> V(g) = -5.0, V(si) = -3.8, V(di) = -5.0, V(b) = -3.8, converged = 0
+//! limit -> V(si) = 0.0, V(di) = -5.0, V(b) = 0.0, converged = 1
+`include "disciplines.vams"
+module limits_of_unknowns(d, g, s, b);
+  inout d, g, s, b; electrical d, g, s, b, di, si;
+  parameter real type = -1.0, vto = 0.7, vt = 0.025, vcrit = 0.6;
+  real vgs, vgd, vds, vbs, vbd;
+  analog begin
+    vgs = type * $limit(V(g, si), "fetlimds", vto, type, vto + 0.1);
+    vgd = type * $limit(V(g, di), "fetlimds", vto, type);
+    vds = type * $limit(V(di, si), "limvds", type, 0.1);
+    vbs = type * $limit(V(b, si), "pnjlimds", vt, vcrit, type, -1.0);
+    vbd = type * $limit(V(b, di), "pnjlimds", vt, vcrit, type);
+    I(d, di) <+ V(d, di) / 10.0;
+    I(s, si) <+ V(s, si) / 10.0;
+    I(di, si) <+ type * 1e-3 * (vds + 0.1 * (vgs + vgd));
+    I(b, si) <+ type * 1e-14 * (limexp(vbs / vt) - 1.0);
+    I(b, di) <+ type * 1e-14 * (limexp(vbd / vt) - 1.0);
+  end
+endmodule

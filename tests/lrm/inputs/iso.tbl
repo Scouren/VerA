@@ -1,0 +1,9 @@
+# isolines of p with different q samples, in no order; columns p q f 2f
+
+1   4.0  18   36   # last isoline
+0 0 0 0
+1 0 10.0 20
+0 2 2 4e0
+
+  1.0e0 1 12 24
+# end

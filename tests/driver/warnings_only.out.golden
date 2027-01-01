@@ -1,0 +1,10 @@
+--- diagnostics ---
+warning[VA0315]: variable `unused` is never read
+ --> tests/driver/warnings_only.va:4:8
+  |
+4 |   real unused;
+  |        ^^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+warning: `tests/driver/warnings_only.va`: 1 warning

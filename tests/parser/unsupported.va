@@ -1,0 +1,12 @@
+//@ stage: parse
+// A keyword that starts neither a module item nor a statement gets the rule it breaks, not
+// a string of follow-on syntax errors: `connectrules` is a description of its own (A.1.2),
+// `paramset` too, and nets are declared by the module, not by a block (A.2.1.3, A.2.8).
+module m;
+  connectrules r;                     //~ ERROR VA0204
+  real x;
+  analog begin
+    paramset p;                       //~ ERROR VA0205
+    x = 2;
+  end
+endmodule

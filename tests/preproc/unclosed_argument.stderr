@@ -1,0 +1,18 @@
+error[VA0102]: expected `)` to close the argument list after `SQ`
+ --> tests/preproc/unclosed_argument.va:8:9
+  |
+8 |     a = `SQ(2.0] * 3.0;      //~ ERROR VA0102
+  |         ^^^ argument list starts here
+
+error[VA0202]: expected an expression, found `;`
+ --> tests/preproc/unclosed_argument.va:8:23
+  |
+8 |     a = `SQ(2.0] * 3.0;      //~ ERROR VA0102
+  |                       ^ an expression was expected here
+
+error[VA0202]: expected an expression, found `;`
+  --> tests/preproc/unclosed_argument.va:10:9
+   |
+10 |     b = ;                    //~ ERROR VA0202
+   |         ^ an expression was expected here
+

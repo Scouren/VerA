@@ -1,0 +1,24 @@
+error[VA0816]: user-defined primitive `two_out`: a UDP has exactly one output (IEEE 1364-2005 8.1.1)
+ --> tests/run/digital_udp_errors.v:3:23
+  |
+3 | primitive two_out(q1, q2, a);   //~ ERROR VA0816
+  |                       ^^
+
+error[VA0816]: user-defined primitive `conflict`: the entry conflicts with entry 1: the same inputs give 1 and 0 (IEEE 1364-2005 8.1.6)
+  --> tests/run/digital_udp_errors.v:12:5
+   |
+12 |     ? : 0;   //~ ERROR VA0816
+   |     ^
+
+error[VA0816]: user-defined primitive `comb_edge`: a combinational UDP cannot have an edge in its table (IEEE 1364-2005 8.2)
+  --> tests/run/digital_udp_errors.v:18:5
+   |
+18 |     r : 1;   //~ ERROR VA0816
+   |     ^
+
+error[VA0816]: user-defined primitive `no_reg`: a sequential UDP declares its output `reg` (IEEE 1364-2005 8.1.2)
+  --> tests/run/digital_udp_errors.v:24:5
+   |
+24 |     0 1 : ? : 1;   //~ ERROR VA0816
+   |     ^
+

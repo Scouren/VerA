@@ -1,0 +1,6 @@
+//@ args: --run --param q=1
+//@ exit: 2
+// LRM 3.4.5: nothing outside gives a localparam a value.
+//! solve
+`include "disciplines.vams"
+module localparam_from_outside(p); inout p; electrical p; parameter real r = 1; localparam real q = 2 * r; analog V(p) <+ q; endmodule

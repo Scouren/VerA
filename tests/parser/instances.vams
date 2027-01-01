@@ -1,0 +1,12 @@
+//@ dump: ast
+module leaf(a, b);
+  inout a, b;
+  parameter real r = 1;
+endmodule
+module top(x, y);
+  inout x, y;
+  parameter real scale = 2;
+  leaf first (x, y);
+  leaf #(.r(scale * 3)) second (y, x);
+  leaf #() third (x, y);
+endmodule

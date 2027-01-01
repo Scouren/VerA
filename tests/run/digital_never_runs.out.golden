@@ -1,0 +1,8 @@
+522 000f 05 xx xx x xxxx
+524 000f 05 21 xx x xxxx
+1036 000f 05 21 xx x 0672
+1047 31 06a3
+1057 31 06d4
+1067 31 0705
+--- diagnostics ---
+$finish in top at time 1067 (time unit 1s)

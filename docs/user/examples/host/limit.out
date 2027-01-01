@@ -1,0 +1,10 @@
+$ vera --emit=shared ldiode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera limit.c -o limit -lm
+$ ./limit 10
+9 iterations: V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA
+$ ./limit 10 plain
+21 iterations: V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA
+$ ./limit 0
+ai is a
+I(a,ai) is 0
+9 iterations: V(a) = 0.629441 V, V(ai) = 0.629441 V, I = 370.559 uA

@@ -1,0 +1,2 @@
+error[VA1511]: --dump=pp is not available: the design contains protected text (IEEE 1364-2005 clause 28)
+

@@ -1,0 +1,12 @@
+//@ args: --run
+//@ exit: 1
+// The card is checked against the declared ranges before anything is evaluated.
+//! param r = 0
+//! bias V(p) = 1
+`include "disciplines.vams"
+module range_violation(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  analog I(p, n) <+ V(p, n) / r;
+endmodule

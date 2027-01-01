@@ -1,0 +1,4 @@
+$ vera --run prev.va
+V = 1  before = 0
+V = 3  before = 1
+V = 4  before = 3

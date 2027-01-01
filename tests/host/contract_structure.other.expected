@@ -1,0 +1,1 @@
+card refused (1): `st`: parameter `sel` = 1: its value 0 was used at compile time (`vera --param sel=1` builds the model with this one)

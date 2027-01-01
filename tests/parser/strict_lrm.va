@@ -1,0 +1,18 @@
+//@ stage: parse
+//@ revisions: lenient strict
+//@[strict] args: --strict-lrm
+// Group `lrm`: constructs the LRM forbids and every Verilog-A compiler takes. A warning; an
+// error with --strict-lrm.
+`define NOT_GIVEN -1.0e21
+module m;
+  parameter real t = -`NOT_GIVEN;     //[lenient]~^^ WARN VA0208
+                                      //[strict]~^^^ ERROR VA0208
+  parameter real u = - -2.0;          //[lenient]~ WARN VA0208
+                                      //[strict]~^ ERROR VA0208
+  parameter integer k = ~ -2;         //~ ERROR VA0202
+  analog begin
+    $strobe("one \
+line");                               //[lenient]~^ WARN VA0005
+                                      //[strict]~^^ ERROR VA0005
+  end
+endmodule

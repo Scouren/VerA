@@ -1,0 +1,15 @@
+45 half 6 5
+55 whole 1 5
+205 half 6 5
+215 whole 1 5
+365 half 6 5
+375 whole 1 5
+525 half 6 5
+535 whole 1 5
+685 half 6 5
+695 whole 1 5
+845 half 6 5
+855 whole 1 5
+a 7 x
+--- diagnostics ---
+$finish in top at time 901 (time unit 1s)

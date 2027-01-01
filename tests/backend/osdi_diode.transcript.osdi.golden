@@ -1,0 +1,27 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+device vdiode at 300.15 K, 2 of 2 terminals connected
+  instance parameter is = 1e-14
+  instance parameter n = 1
+  instance parameter rs = 1e+01
+  instance parameter cj = 2e-12
+  instance parameter vj = 0.8
+  instance parameter tt = 1e-09
+  instance parameter $mfactor = 1
+  model parameter is = 1e-14
+  model parameter n = 1
+  model parameter rs = 1e+01
+  model parameter cj = 2e-12
+  model parameter vj = 0.8
+  model parameter tt = 1e-09
+eval(flags 35023) returned 0
+  node a: V = 0.632872, I = 0.00036720000000000085, Q = 0
+  node k: V = 0, I = -0.00036712366012740035, Q = -2.045522922266354e-12
+  node ai: V = 0.6292, I = -7.633987260049916e-08, Q = 2.045522922266354e-12
+  d(a)/dV(a): dI = 0.1
+  d(a)/dV(ai): dI = -0.1
+  d(k)/dV(k): dI = 0.014193880282906067 dQ = 1.783265177889204e-11
+  d(k)/dV(ai): dI = -0.014193880282906067 dQ = -1.783265177889204e-11
+  d(ai)/dV(a): dI = -0.1
+  d(ai)/dV(k): dI = -0.014193880282906067 dQ = -1.783265177889204e-11
+  d(ai)/dV(ai): dI = 0.11419388028290607 dQ = 1.783265177889204e-11
+checks: 149 passed, 0 failed

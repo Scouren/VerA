@@ -1,0 +1,29 @@
+//@ args: --run
+// Filters with a pole at DC in a feedback loop (LRM 4.5.11, 4.5.12: a filter is its transfer function). As for an idt
+// without an initial condition (4.5.4), the loop makes the filter's input 0 at the operating point, and what the
+// filter gives there is what that takes: 2 for each loop below. A steady input then moves nothing.
+//! solve
+//! print none
+//! time 0, 0.5, 1
+//! wave V(in) = 2, 2, 2
+`include "disciplines.vams"
+module filter_dc_loop(in);
+  inout in;
+  electrical in, i, nd, np, zp, zd, two, late, znd, znp, zero, plain;
+  parameter real tau = 4.0;
+  parameter real den[0:1] = '{0.0, 1.0};
+  analog begin
+    V(i) <+ idt(V(in) - V(i));
+    V(nd) <+ laplace_nd(V(in) - V(nd), '{1.0}, den);                                  // 1/s
+    V(np) <+ laplace_np(V(in) - V(np), '{1.0 / tau}, '{0.0, 0.0});                    // 1/(tau s)
+    V(zp) <+ laplace_zp(V(in) - V(zp), '{-1.0, 0.0}, '{0.0, 0.0});                    // (1 + s)/s
+    V(zd) <+ laplace_zd(V(in) - V(zd), , '{0.0, tau, 1.0});                           // 1/(s (tau + s))
+    V(two) <+ laplace_nd(V(in) - V(two), '{1.0, 2.0}, '{0.0, 0.0, 1.0});              // (1 + 2 s)/s^2
+    V(znd) <+ zi_nd(V(in) - V(znd), '{0.0, 0.25}, '{1.0, -1.0}, 0.5);                 // an accumulator
+    V(znp) <+ zi_np(V(in) - V(znp), '{0.0, 0.25}, '{1.0, 0.0, 0.5, 0.0}, 0.5);        // poles at z = 1 and 0.5
+    V(zero) <+ laplace_nd(V(in), '{0.0, 6.0}, '{0.0, 3.0, 1.0});                      // s cancels: 6/(3 + s)
+    V(plain) <+ zi_nd(V(in), '{1.0, -1.0}, '{1.0, -1.5, 0.5}, 0.5);                   // 1 - 1/z cancels: a gain of 2
+    $strobe("%.1f: %.6f %.6f %.6f %.6f %.6f %.6f | %.6f %.6f | %.6f %.6f", $abstime, V(i), V(nd), V(np), V(zp),
+            V(zd), V(two), V(znd), V(znp), V(zero), V(plain));
+  end
+endmodule

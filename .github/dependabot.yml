@@ -1,5 +1,5 @@
-# The actions are pinned by commit SHA; Dependabot moves the pins, all in one
-# weekly pull request, which the merge gate tests like any other.
+# New versions of the actions, all in one
+# weekly pull request, which ci.yml tests like any other.
 version: 2
 updates:
   - package-ecosystem: github-actions

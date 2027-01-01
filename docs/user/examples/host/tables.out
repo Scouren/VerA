@@ -1,0 +1,8 @@
+$ vera --emit=shared nres.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera small.c -o small -lm
+$ ./small
+noise "thermal" from p to n
+    f (Hz)   |V(p)| (V)  closed form   noise (V^2/Hz)  closed form
+      1000     0.999980     0.999980      1.65754e-17  1.65754e-17
+    159155     0.707107     0.707107      8.28804e-18  8.28804e-18
+   1000000     0.157177     0.157177      4.09504e-19  4.09504e-19

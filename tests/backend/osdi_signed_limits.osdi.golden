@@ -1,0 +1,69 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+device signed_limits at 300.15 K, 6 of 6 terminals connected
+  instance parameter vth = 0.7
+  instance parameter k = 0.001
+  instance parameter $mfactor = 1
+  model parameter vth = 0.7
+  model parameter k = 0.001
+eval(flags 35023) returned 0
+  node d: V = 5, I = 0.005554499000000002, Q = 0
+  node g: V = 3, I = 0, Q = 0
+  node b: V = -2, I = 0, Q = 0
+  node dp: V = -5, I = -0.005554499000000002, Q = 0
+  node gp: V = -3, I = 0, Q = 0
+  node bp: V = 2, I = 0, Q = 0
+  d(d)/dV(d): dI = 5.29e-05
+  d(d)/dV(g): dI = 0.00483
+  d(d)/dV(b): dI = 2.061153622438558e-17
+  d(dp)/dV(dp): dI = 5.29e-05
+  d(dp)/dV(gp): dI = 0.00483
+  d(dp)/dV(bp): dI = 2.061153622438558e-17
+OSDI_LIM_TABLE[0] = pnjlim, 2 arguments
+OSDI_LIM_TABLE[1] = fetlim, 1 arguments
+OSDI_LIM_TABLE[2] = limvds, 0 arguments
+limit iterate 1 (INIT_LIM): returned 1, pnjlim called 0 time(s)
+  node d: I = -9.999546e-10, -lim_rhs = -4.53999298e-13, 0
+  node g: I = 0, -lim_rhs = 0, 0
+  node b: I = 0, -lim_rhs = 0, 0
+  node dp: I = 9.999546e-10, -lim_rhs = 4.53999298e-13, 0
+  node gp: I = 0, -lim_rhs = 0, 0
+  node bp: I = 0, -lim_rhs = 0, 0
+  state 0 = 0.7
+  state 1 = -2
+  state 2 = 0.1
+  state 3 = -1
+  state 4 = -0.7
+  state 5 = 2
+  state 6 = -0.1
+  state 7 = 1
+limit iterate 2 (ENABLE_LIM): returned 1, pnjlim called 2 time(s)
+  node d: I = 0.005501599, -lim_rhs = 5.29e-05, 0
+  node g: I = 0, -lim_rhs = 0, 0
+  node b: I = 0, -lim_rhs = 0, 0
+  node dp: I = -0.005501599, -lim_rhs = -5.29e-05, 0
+  node gp: I = 0, -lim_rhs = 0, 0
+  node bp: I = 0, -lim_rhs = 0, 0
+  state 0 = 3
+  state 1 = -2
+  state 2 = 4
+  state 3 = -2
+  state 4 = -3
+  state 5 = 2
+  state 6 = -4
+  state 7 = 2
+limit iterate 3 (ENABLE_LIM): returned 0, pnjlim called 2 time(s)
+  node d: I = 0.005554499, -lim_rhs = 0, 0
+  node g: I = 0, -lim_rhs = 0, 0
+  node b: I = 0, -lim_rhs = 0, 0
+  node dp: I = -0.005554499, -lim_rhs = 0, 0
+  node gp: I = 0, -lim_rhs = 0, 0
+  node bp: I = 0, -lim_rhs = 0, 0
+  state 0 = 3
+  state 1 = -2
+  state 2 = 5
+  state 3 = -2
+  state 4 = -3
+  state 5 = 2
+  state 6 = -5
+  state 7 = 2
+checks: 132 passed, 0 failed

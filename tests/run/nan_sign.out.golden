@@ -1,0 +1,7 @@
+=== nan_sign ===
+--- point 0 ---
+  x[p] = 1.000000e0
+nan nan nan nan   nan +nan
+nan nan nan
+  res[p] = 1.000000e0
+    d res[p]/d x[p] = 1.000000e0

@@ -1,33 +1,11 @@
-.zig-cache
-# The suite's and the VPI apps' scratch builds (build.zig checkoutWorkDir).
-/.vera-work/
-zig-out/
-# Fetched packages (none today; zig puts any here).
-/zig-pkg/
-
-# Local agent config and worktrees
-.claude/
-
-# Local reference notes
-ref/
-
-
-# Fixtures that write into the repo root at test time.
-# ch09_system_tasks/long_record_is_not_truncated.va $fopen()s these "w"
-# and then reads them back; they are outputs, not inputs.
-/s01_13_built.dat
-/s01_13_wide.dat
+build/
+build-*/
+*.o
+*.a
+*.so
 __pycache__/
-
-# tools/report.py output: generated, never committed.
-/report/
-# tools/package.sh and publish.yaml's release build
-/out/
-/pkg/
-/vera-v*.tar.gz
-/vera_*.deb
-/vera-*.rpm
-/vera-*.pkg.tar.zst
-/PKGBUILD
-/vera.rb
-/SHA256SUMS
+/vera.log
+/v.1
+/callgrind.out.*
+/result
+docs/user/book/

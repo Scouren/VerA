@@ -1,0 +1,294 @@
+(root
+  (module hier
+    (ports
+      (port input
+        (ident clk))
+      (port input
+        (bounds
+          (int 3)
+          (int 0))
+        (ident d))
+      (port output
+        (bounds
+          (int 3)
+          (int 0))
+        (ident q)))
+    (signal wire
+      (ident a)
+      (ident b)
+      (ident c)
+      (ident y))
+    (gate and
+      (inst g1
+        (ident y)
+        (ident a)
+        (ident b))
+      (inst g2
+        (ident y)
+        (ident a)
+        (ident c)))
+    (gate nand
+      (delay
+        (int 1)
+        (int 2))
+      (inst (
+        (ident y)
+        (ident a)
+        (ident b)))
+    (gate bufif1
+      (strength strong1 pull0)
+      (delay
+        (int 1)
+        (int 2)
+        (int 3))
+      (inst b1
+        (ident y)
+        (ident a)
+        (ident c)))
+    (gate pullup
+      (strength weak1 weak1)
+      (inst p1
+        (ident y)))
+    (gate tranif0
+      (inst t1
+        (ident a)
+        (ident b)
+        (ident c)))
+    (gate not
+      (inst n1
+        (bounds
+          (int 3)
+          (int 0))
+        (ident q)
+        (ident d)))
+    (instance leaf
+      (inst u1
+        (ident a)
+        (ident b)
+        (ident y)))
+    (instance leaf
+      (overrides
+        (override W
+          (int 4))
+        (override D))
+      (inst u2
+        (conn x
+          (ident a))
+        (conn y)
+        (conn z
+          (ident y))))
+    (instance leaf
+      (overrides
+        (int 4)
+        (int 2))
+      (insts
+        (inst u3
+          (ident a)
+          (empty)
+          (ident y))
+        (inst u4
+          (bounds
+            (int 1)
+            (int 0))
+          (conn x
+            (ident a))
+          (conn y
+            (ident b))
+          (conn z
+            (ident y)))))
+    (instance udp
+      (inst (
+        (ident y)
+        (ident a)
+        (ident b)))
+    (instance udp
+      (overrides
+        (strength strong0 weak1)
+        (int 3))
+      (inst u5
+        (ident y)
+        (ident a)
+        (ident b)))
+    (instance udp
+      (overrides
+        (int 1)
+        (int 2))
+      (inst u6
+        (ident y)
+        (ident a)
+        (ident b)))
+    (defparam
+      (defparam-assign
+        (member W
+          (ident u1))
+        (int 8))
+      (defparam-assign
+        (member D
+          (member u2
+            (ident hier)))
+        (min-typ-max
+          (int 1)
+          (int 2)
+          (int 3))))
+    (cont-assign
+      (ident y)
+      (ident a))
+    (assigns
+      (strength pull1 strong0)
+      (delay
+        (int 2))
+      (cont-assign
+        (ident y)
+        (binary &
+          (ident a)
+          (ident b)))
+      (cont-assign
+        (ident c)
+        (unary ~
+          (ident a))))
+    (genvar
+      (ident i))
+    (generate
+      (gen-for
+        (assign
+          (ident i)
+          (int 0))
+        (binary <
+          (ident i)
+          (int 4))
+        (assign
+          (ident i)
+          (binary +
+            (ident i)
+            (int 1)))
+        (gen-block
+          (label bit)
+          (instance leaf
+            (inst u
+              (index
+                (ident d)
+                (ident i))
+              (ident clk)
+              (index
+                (ident q)
+                (ident i))))))
+      (gen-if
+        (int 1)
+        (gen-block
+          (label yes)
+          (signal wire
+            (ident t)))
+        (gen-block
+          (label no)
+          (signal wire
+            (ident t))))
+      (gen-case
+        (int 2)
+        (case-item
+          (int 1)
+          (signal wire
+            (ident one)))
+        (case-item
+          (int 2)
+          (int 3)
+          (gen-block
+            (label two)
+            (signal wire
+              (ident w))))
+        (default
+          (gen-block))))
+    (gen-if
+      (int 0)
+      (instance leaf
+        (inst lone
+          (ident a)
+          (ident b)
+          (ident c)))
+      (gen-if
+        (int 1)
+        (gen-block)))
+    (function add
+      (modifier automatic)
+      (modifier signed)
+      (bounds
+        (int 7)
+        (int 0))
+      (port input
+        (bounds
+          (int 7)
+          (int 0))
+        (ident x)
+        (ident y))
+      (assign
+        (ident add)
+        (binary +
+          (ident x)
+          (ident y))))
+    (function old_style
+      (modifier integer)
+      (port input
+        (modifier integer)
+        (ident n))
+      (attributed
+        (attributes
+          (attr-spec in_attr))
+        (port input
+          (modifier reg)
+          (bounds
+            (int 3)
+            (int 0))
+          (ident m)))
+      (signal reg
+        (bounds
+          (int 3)
+          (int 0))
+        (ident t))
+      (block
+        (assign
+          (ident t)
+          (ident m))
+        (assign
+          (ident old_style)
+          (binary +
+            (ident n)
+            (ident t)))))
+    (function rf
+      (modifier real)
+      (port input
+        (modifier real)
+        (ident r))
+      (assign
+        (ident rf)
+        (binary *
+          (ident r)
+          (real 2.0))))
+    (task t1
+      (modifier automatic)
+      (port input
+        (bounds
+          (int 7)
+          (int 0))
+        (ident x))
+      (port output
+        (modifier reg)
+        (ident y))
+      (port inout
+        (modifier integer)
+        (ident z))
+      (assign
+        (ident y)
+        (unary ^
+          (ident x))))
+    (task t2
+      (port input
+        (ident a))
+      (port output
+        (ident b))
+      (var integer
+        (ident k))
+      (block
+        (assign
+          (ident b)
+          (ident a))))
+    (task t3
+      (block))))

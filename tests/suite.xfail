@@ -1,3 +1,0 @@
-# VerA's own expected failures under its fixture harness (zig build suite, test):
-# one suite-relative path per line, the reason after `#`. The suite dropped the fixtures'
-# `//! xfail` lines (a tool's known failures are tools/<tool>.xfail); these are theirs.

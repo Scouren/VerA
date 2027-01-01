@@ -1,0 +1,105 @@
+20 25 1
+$timescale 1s $end
+$scope module top $end
+$scope module u $end
+$var wire 1 ! clk $end
+$var wire 1 " rst $end
+$var reg 8 # n [7:0] $end
+$var wire 8 $ m [7:0] $end
+$var reg 1 % p $end
+$scope function mix $end
+$var reg 8 & mix [7:0] $end
+$var reg 8 ' a [7:0] $end
+$upscope $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#1021
+$dumpvars
+0!
+0"
+b100000 #
+b100101 $
+1%
+b100101 &
+b100000 '
+$end
+#1026
+1!
+#1027
+b101000 #
+b10101101 $
+b10101101 &
+b101000 '
+#1031
+0!
+#1036
+1!
+#1037
+b10110000 #
+b10110101 $
+b10110101 &
+b10110000 '
+#1041
+0!
+#1046
+1!
+#1047
+b10111000 #
+b111101 $
+b111101 &
+b10111000 '
+#1051
+0!
+#1052
+$dumpoff
+x!
+x"
+bx #
+bx $
+x%
+bx &
+bx '
+$end
+#2053
+$dumpon
+0!
+0"
+b11011000 #
+b1011101 $
+1%
+b1011101 &
+b11011000 '
+$end
+#2058
+1!
+#2059
+b1100000 #
+b1100101 $
+0%
+b1100101 &
+b1100000 '
+#2063
+0!
+#2068
+1!
+#2069
+b1101000 #
+b11101101 $
+b11101101 &
+b1101000 '
+#2073
+0!
+#2074
+$dumpoff
+x!
+x"
+bx #
+bx $
+x%
+bx &
+bx '
+$end
+68 ed 0
+--- diagnostics ---
+$finish in top at time 2074 (time unit 1s)

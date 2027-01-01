@@ -1,0 +1,20 @@
+//@ args: --run
+// A parameter that digital code reads only in the arguments of cross and absdelta follows a sweep: the analog half
+// watches those (LRM 5.10.3). The ramp is 0.1 V/ns.
+//! psweep level = 0.25, 0.5
+//! analysis tran
+//! time 0, 10n
+//! wave V(p) = 0.0, 1.0
+//! print none
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module psweep_monitors(p);
+  inout p; electrical p;
+  parameter real level = 0.75;
+  real at;
+  always @(cross(V(p) - (level + 0.0), +1, 1p, 1u)) at = $realtime;
+  analog begin
+    I(p) <+ 0.0;
+    @(final_step) $strobe("level %.2f crossed at %.2f ns", level, at);
+  end
+endmodule

@@ -1,0 +1,5 @@
+$ vera --run integrator_neg.va
+t = 0 s: V(out) = 0 V
+t = 0.001 s: V(out) = -1 V
+t = 0.002 s: V(out) = -2 V
+t = 0.003 s: V(out) = -3 V

@@ -1,0 +1,4 @@
+acc=6 fact=120 r=12 values[2]=1 down=30,10 local=8.125 start=2.5
+divide=302 q=3 rem=2 bump=7,8 acc=8
+acc=15 fact=120 r=12 values[2]=4 down=30,10 local=16 start=3.5
+divide=302 q=3 rem=2 bump=16,17 acc=17

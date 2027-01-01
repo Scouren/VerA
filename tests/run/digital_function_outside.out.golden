@@ -1,0 +1,12 @@
+a       3 83
+k alone 3 83
+a       20 94
+1 3 2 03
+2 3 1 04
+3 3 0 09
+4 6 3 12
+5 6 4 27
+6 6 1 4a
+250 137 115 39
+--- diagnostics ---
+$finish in tb at time 5060 (time unit 1s)

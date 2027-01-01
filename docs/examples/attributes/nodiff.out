@@ -1,3 +1,0 @@
-$ vera --run nodiff.va
-c = 0.25  ddx(c) = 1  cs = 0.25  ddx(cs) = 0
-dI/dV(a) = 0.25  (without the attribute: 0.75)

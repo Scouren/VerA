@@ -1,0 +1,17 @@
+check version: ok
+check jacobian: ok
+check resist-only: ok
+check const-jacobian: ok
+check mfactor: ok
+eval
+status 0
+  RES a 0.002  CHG 0
+  RES b 2.5e-05  CHG 2.5e-10
+  RES m -0.002025  CHG -2.5e-10
+  J (a, a) G 0.002
+  J (a, m) G -0.002
+  J (b, b) G 0.0001 C 1e-09
+  J (b, m) G -0.0001 C -1e-09
+  J (m, a) G -0.002
+  J (m, b) G -0.0001 C -1e-09
+  J (m, m) G 0.0021 C 1e-09

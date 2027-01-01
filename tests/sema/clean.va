@@ -1,0 +1,19 @@
+//@ check: ui
+//@ stage: sema
+// A correct model produces no diagnostics at all.
+`include "disciplines.vams"
+`include "constants.vams"
+module diode(anode, cathode);
+  inout anode, cathode;
+  electrical anode, cathode;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.0 from [0.5:4];
+  parameter real cj = 1p from [0:inf);
+  real vd, id, qd;
+  analog begin
+    vd = V(anode, cathode);
+    id = is * (limexp(vd / (n * $vt)) - 1.0);
+    qd = cj * vd;
+    I(anode, cathode) <+ id + ddt(qd);
+  end
+endmodule

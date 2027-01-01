@@ -1,0 +1,37 @@
+//@ args: --run
+// Step control: a half-wave rectifier, 5 periods; against a solution of 1e-10 (Radau).
+//! solve
+//! print none
+//! tolerance 
+//! time 0.0, 5e-07, 1e-06, 1.5e-06, 2e-06, 2.5e-06, 3e-06, 3.5e-06, 4e-06, 4.5e-06, 5e-06
+`include "disciplines.vams"
+module tol_rectifier();
+  electrical a, b;
+  ground g;
+  electrical g;
+  real worst, exact;
+  integer k, points;
+  analog begin
+    V(a, g) <+ 5.0 * sin(6.283185307179586e6 * $abstime);
+    I(a, b) <+ 1e-14 * (limexp(V(a, b) / 0.02585) - 1.0);
+    I(b, g) <+ 1e-10 * ddt(V(b, g)) + V(b, g) / 1e4;
+    k = floor($abstime / 5e-07 + 0.5);
+    if (abs($abstime - k * 5e-07) < 1e-9 * $abstime) begin
+      case (k)
+        1: exact = 3.47102674;
+        2: exact = 2.10528414;
+        3: exact = 3.47102674;
+        4: exact = 2.10528414;
+        5: exact = 3.47102674;
+        6: exact = 2.10528414;
+        7: exact = 3.47102674;
+        8: exact = 2.10528414;
+        9: exact = 3.47102674;
+        10: exact = 2.10528414;
+      endcase
+      worst = max(worst, abs(V(b) - exact));
+    end
+    points = points + 1;
+    if ($abstime == 5e-06) $strobe("error ok=%0d points ok=%0d", worst < 2.2e-2, points < 260);
+  end
+endmodule

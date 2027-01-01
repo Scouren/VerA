@@ -1,0 +1,7 @@
+//@ stage: parse
+// A missing `;` after a macro call is reported after the call, not inside the macro's
+// definition (where the last token happens to be spelled).
+`define ONE 1
+module m;
+  parameter real p = `ONE             //~ ERROR VA0201
+endmodule

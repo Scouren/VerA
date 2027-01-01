@@ -1,0 +1,4 @@
+$ vera --emit=osdi ldiode.va
+$ ngspice -b ldiode.sp | grep "(.*) ="
+v(a) = 6.328717e-01
+i(v1) = -3.67128e-04

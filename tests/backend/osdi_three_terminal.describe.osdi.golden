@@ -1,0 +1,38 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+device nmos3
+  nodes: 4, of which terminals: 3
+    0 d  units V  residual A  terminal
+    1 g  units V  residual A  terminal  charge
+    2 s  units V  residual A  terminal  charge
+    3 ddt0  units   residual   internal  charge
+  Jacobian entries: 13 (9 resistive, 6 reactive)
+    (d, d)  resist  flags 4
+    (d, g)  resist  flags 4
+    (d, s)  resist  flags 4
+    (d, ddt0)  resist  flags 4
+    (g, g)  react  flags 8
+    (g, s)  react  flags 8
+    (g, ddt0)  resist  flags 4
+    (s, d)  resist  flags 4
+    (s, g)  resist react  flags 12
+    (s, s)  resist react  flags 12
+    (ddt0, d)  react  flags 8
+    (ddt0, g)  react  flags 8
+    (ddt0, ddt0)  resist  flags 4
+  parameters: 13, of which instance parameters: 7; op-vars: 0
+    0 kp  real  instance
+    1 vth  real  instance
+    2 lambda  real  instance
+    3 cgs  real  instance
+    4 cgd  real  instance
+    5 nf  integer  instance
+    6 $mfactor  real  instance  multiplicity
+    7 kp  real  model
+    8 vth  real  model
+    9 lambda  real  model
+    10 cgs  real  model
+    11 cgd  real  model
+    12 nf  integer  model
+  collapsible pairs: 0, noise sources: 0, states: 0, step bound: none
+  instance: 1008 bytes, model: 368 bytes
+checks: 190 passed, 0 failed

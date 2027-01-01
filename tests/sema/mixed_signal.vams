@@ -1,0 +1,17 @@
+//@ stage: sema
+// The analog half of a mixed-signal design goes through sema like any analog module
+// (the digital half is checked by the digital elaborator: tests/mixed/rules.vams).
+`include "disciplines.vams"
+module mixed(clk, a);
+  input clk;
+  inout a;
+  electrical a;
+  reg flag;
+  real x;
+  always @(posedge clk) flag <= ~flag;
+  analog begin
+    x <= 1.0;                         //~ ERROR VA0318
+    x = 2.0;
+    I(a) <+ x;
+  end
+endmodule

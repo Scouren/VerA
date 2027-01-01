@@ -1,0 +1,20 @@
+// A variable of an analog block keeps its value from one point to the next (LRM
+// 3.2), so `kept` adds up V(a) over the run: 1, 1 + 2, 1 + 2 + 3. `fresh` has
+// the attribute: every evaluation begins with its initial value, 0.
+//! time 0, 1, 2
+//! wave V(a) = 1, 2, 3
+//! print none
+`include "disciplines.vams"
+
+module scratch(a);
+  inout a;
+  electrical a;
+  real kept;
+  (* vera_scratch *) real fresh;
+  analog begin
+    kept = kept + V(a);
+    fresh = fresh + V(a);
+    I(a) <+ fresh;
+    $strobe("V = %g  kept = %g  fresh = %g", V(a), kept, fresh);
+  end
+endmodule

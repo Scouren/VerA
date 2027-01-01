@@ -1,0 +1,15 @@
+t=0 clk=0 rst=0 en=0 q=x both=0
+t=0 clk=0 rst=0 en=0 q=x both=0
+t=1 clk=0 rst=0 en=1 q=x both=x
+t=2 clk=1 rst=0 en=1 q=x both=x
+t=3 clk=0 rst=0 en=1 q=x both=x
+t=4 clk=1 rst=0 en=1 q=x both=x
+t=5 clk=0 rst=0 en=0 q=x both=0
+t=5 clk=0 rst=0 en=0 q=x both=0
+t=6 clk=1 rst=0 en=0 q=x both=0
+t=7 clk=0 rst=1 en=0 q=x both=0
+t=8 clk=1 rst=1 en=0 q=0 both=0
+t=8 clk=1 rst=1 en=0 q=0 both=0
+t=9 clk=0 rst=0 en=1 q=0 both=0
+t=10 clk=1 rst=0 en=1 q=1 both=1
+t=10 clk=1 rst=0 en=1 q=1 both=1

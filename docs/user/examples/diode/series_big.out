@@ -1,0 +1,2 @@
+$ vera --run --param rs=10e6 series_r.va
+V(ai) = 0.393604 V  I(rs) = 4.063961e-08 A  I(junction) = 4.063961e-08 A

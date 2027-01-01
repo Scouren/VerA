@@ -1,0 +1,17 @@
+//@ check: vpi
+//@ run: external_lib.c
+//@ args: --vpi-testbench={here}/external_lib.c
+// An external host with a second library (`*! library`: this design again, compiled on its
+// own, its calls sites of their own) and two host instances (`*! instances 2`): per point,
+// library 1 instance 0, 1, then library 2 instance 0, 1; each (library, instance) call is
+// an object of its own, with its own user data (27.31).
+`include "disciplines.vams"
+module external_lib;
+  electrical a, gnd;
+  ground gnd;
+  real e;
+  analog begin
+    e = $slot(V(a, gnd));
+    V(a, gnd) <+ e;
+  end
+endmodule

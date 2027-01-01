@@ -1,0 +1,35 @@
+//@ check: backend
+//@ revisions: guarded taken
+//@[guarded] eval: a=1.5 b=0.25
+//@[taken] eval: a=101.5 b=0.25
+// NaN and infinities from a remainder and a division by zero, and what is computed from
+// them. Originally the divisors were literal zeros: the simplifier left such an
+// expression alone, it had binding time Const without being a literal, and the back end
+// had to emit it where first used (KernelFn::num). Main now rejects a literal `% 0`
+// (LRM 4.2.4) and folds `1.0 / 0.0` to inf, so the divisors are zero-valued parameters:
+// `5.5 % rzero` and `x % izero` are setup-time (Param) values, `1.0 / 0.0` a folded
+// constant; with --freeze-params all of them fold. The on-demand emission is kept, but
+// no input reaches it any more.
+// `guarded`: the contribution that uses them is not taken, so every output is finite.
+// `taken`: it is, and the NaN and infinite outputs must equal the interpreter's.
+`include "disciplines.vams"
+module constzero(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real g = 1m from (0:inf);
+  parameter real rzero = 0.0;      // a literal zero divisor of `%` is an error (LRM 4.2.4)
+  parameter integer izero = 0;
+  real qnan, pinf, both;
+  analog begin
+    qnan = 5.5 % rzero;
+    pinf = 1.0 / 0.0;
+    both = (qnan + 1.0) * 2.0 - pinf;
+    if (V(a, b) > 100.0) begin
+      I(a, b) <+ V(a, b) * qnan + pinf;
+      I(a) <+ g * both + (7 % izero) * V(a) + (3 / izero) * g;
+      I(b) <+ pinf * g - V(b);
+    end
+    I(a, b) <+ g * V(a, b);
+    I(b) <+ V(b) * ((2.0 / 0.0 > 1.0) ? 1u : 2u);
+  end
+endmodule

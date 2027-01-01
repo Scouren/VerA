@@ -1,0 +1,30 @@
+error[VA0004]: malformed number literal `'h`
+ --> tests/lexer/verilog_errors.v:7:10
+  |
+7 |     a = 8'h;            //~ ERROR VA0004
+  |          ^^ the base is not followed by digits
+  |
+  = help: write the digits after the base, e.g. `4'b1010` or `'hFF`
+
+error[VA0004]: malformed number literal `'b`
+ --> tests/lexer/verilog_errors.v:8:9
+  |
+8 |     a = 'b ;            //~ ERROR VA0004
+  |         ^^ the base is not followed by digits
+  |
+  = help: write the digits after the base, e.g. `4'b1010` or `'hFF`
+
+error[VA0004]: malformed number literal `'b12`
+ --> tests/lexer/verilog_errors.v:9:10
+  |
+9 |     a = 4'b12;          //~ ERROR VA0004
+  |          ^^^^ a digit that the base does not have
+
+error[VA0207]: a scale factor (`k`) on a number is not part of Verilog
+  --> tests/lexer/verilog_errors.v:10:9
+   |
+10 |     a = 1k;             //~ ERROR VA0207 scale factor
+   |         ^^ scale factors belong to Verilog-A and Verilog-AMS
+   |
+   = help: write the value out, e.g. `1e3` for `1k`
+

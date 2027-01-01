@@ -1,0 +1,33 @@
+--- diagnostics ---
+error[VA1600]: the pulled inout port `p` cannot be written as RTLIL: the net outside may have drivers of its own
+ --> tests/rtlil/refuse_pulls.v:8:12
+  |
+8 | module pad(inout tri1 p, output y);
+  |            ^^^^^^^^^^^^
+
+error[VA1600]: a net that may have no value, joined to the pulled input `a`, cannot be written as RTLIL: drive it always, or pull it here
+  --> tests/rtlil/refuse_pulls.v:15:10
+   |
+15 |   leaf a(t, y[0]);
+   |          ^
+
+error[VA1600]: a net that may have no value, joined to the pulled input `a`, cannot be written as RTLIL: drive it always, or pull it here
+  --> tests/rtlil/refuse_pulls.v:16:10
+   |
+16 |   leaf b(open, y[1]);
+   |          ^^^^
+
+error[VA1600]: a net that may have no value, joined to the pulled input `a`, cannot be written as RTLIL: drive it always, or pull it here
+  --> tests/rtlil/refuse_pulls.v:17:10
+   |
+17 |   leaf c(e ? d : 1'bz, y[2]);
+   |          ^^^^^^^^^^^^
+
+error[VA1600]: `p`, a pulled net that an instance may let go, cannot be written as RTLIL
+  --> tests/rtlil/refuse_pulls.v:18:9
+   |
+18 |   pad u(p, y[3]);
+   |         ^
+
+error: `tests/rtlil/refuse_pulls.v`: 5 errors
+note: run `vera --explain VA1600` for a detailed explanation of the first error

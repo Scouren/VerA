@@ -1,0 +1,10 @@
+38 00001001 00001010 00000011
+939 xxxxxxxx xxxxxxxx 00001xxx
+940 xxxxxxxx xxxxxxxx 00001xxx
+951 xxxxxxxx xxxxxxxx 00001xxx
+961 xxxxxxxx xxxxxxxx 00001xxx
+962 xxxxxxxx xxxxxxxx 00001xxx
+1663 11101101 11101001 00000011
+1670 11101101 11101001 00000011
+--- diagnostics ---
+$finish in top at time 1670 (time unit 1s)

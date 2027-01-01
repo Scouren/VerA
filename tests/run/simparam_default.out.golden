@@ -1,0 +1,21 @@
+=== simparam_default ===
+--- point 0 ---
+  x[a] = 1.000000e0
+  x[b] = 0.000000e0
+tnom=50 tk=323.15 gmin=1e-12 other=7 given=          0
+  res[a] = 3.231500e-1
+    d res[a]/d x[a] = 3.231500e-1
+    d res[a]/d x[b] = -3.231500e-1
+  res[b] = -3.231500e-1
+    d res[b]/d x[a] = -3.231500e-1
+    d res[b]/d x[b] = 3.231500e-1
+--- point 1 ---
+  x[a] = 1.000000e0
+  x[b] = 0.000000e0
+tnom=50 tk=323.15 gmin=1e-12 other=7 given=          0
+  res[a] = 6.463000e-1
+    d res[a]/d x[a] = 6.463000e-1
+    d res[a]/d x[b] = -6.463000e-1
+  res[b] = -6.463000e-1
+    d res[b]/d x[a] = -6.463000e-1
+    d res[b]/d x[b] = 6.463000e-1

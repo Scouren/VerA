@@ -1,0 +1,78 @@
+error[VA0307]: cannot assign to parameter `r`
+  --> tests/sema/statements.va:10:5
+   |
+ 6 |   parameter real r = 1k;
+   |                  - declared as a parameter here
+  ...
+10 |     r = 2k;                           //~ ERROR VA0307
+   |     ^ cannot be assigned
+   |
+   = help: parameters are constants; declare a `real` variable for the computed value
+
+error[VA0307]: cannot assign to net `a`
+  --> tests/sema/statements.va:11:5
+   |
+ 3 | module statements(a, b);
+   |                   - declared as a net here
+  ...
+11 |     a = 1.0;                          //~ ERROR VA0307
+   |     ^ cannot be assigned
+   |
+   = help: nets are driven with contributions: write `V(a)` for its potential or `I(a)` for its flow followed by `<+`
+
+error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
+  --> tests/sema/statements.va:12:5
+   |
+12 |     x <+ 1.0;                         //~ ERROR VA0306
+   |     ^ not a branch access
+   |
+   = help: to set a variable use `=`; to drive a net write `V(a,b) <+ ...` or `I(a,b) <+ ...`
+
+error[VA0306]: the target of a contribution must be a branch access such as `V(a,b)` or `I(a,b)`
+  --> tests/sema/statements.va:13:5
+   |
+13 |     sin(x) <+ 1.0;                    //~ ERROR VA0306
+   |     ^^^^^ not a branch access
+   |
+   = help: to set a variable use `=`; to drive a net write `V(a,b) <+ ...` or `I(a,b) <+ ...`
+
+error[VA0309]: `pow` takes 2 argument(s), but 1 were given
+  --> tests/sema/statements.va:14:9
+   |
+14 |     x = pow(2);                       //~ ERROR VA0309
+   |         ^^^^^ wrong number of arguments
+
+error[VA0309]: `sqrt` takes 1 argument(s), but 3 were given
+  --> tests/sema/statements.va:15:9
+   |
+15 |     x = sqrt(1, 2, 3);                //~ ERROR VA0309
+   |         ^^^^^^^^^^^^ wrong number of arguments
+
+error[VA0316]: unknown function `sine`
+  --> tests/sema/statements.va:16:9
+   |
+16 |     x = sine(1.0);                    //~ ERROR VA0316
+   |         ^^^^ no built-in or access function has this name
+   |
+   = help: did you mean `sin`?
+
+warning[VA0636]: no VPI application registered the analog system function `$bogus`
+  --> tests/sema/statements.va:17:9
+   |
+17 |     x = $bogus;                       //~ WARN VA0636
+   |         ^^^^^^ a user-defined system function (LRM 2.8.3): without an application its value is 0.0
+   |
+   = note: an application registers it with vpi_register_analog_systf (Verilog-AMS 12.32): load it with `--vpi=<lib.so>`
+
+error[VA0308]: type mismatch: expected a number, found a string
+  --> tests/sema/statements.va:18:15
+   |
+18 |     x = 1.0 + $simparam$str("module"); //~ ERROR VA0308
+   |               ^^^^^^^^^^^^^^^^^^^^^^ this is not numeric
+
+error[VA0308]: type mismatch: expected an integer, found a real
+  --> tests/sema/statements.va:19:9
+   |
+19 |     n = x & 3;                        //~ ERROR VA0308
+   |         ^ bitwise operators need integer operands
+

@@ -1,0 +1,12 @@
+$ vera --run partial.va
+noise generators got=4 want=4 ok=1
+noise [0] got=thermal(a,b)#0 want=thermal(a,b)#0 ok=1
+noise [0] white got=7.500000000000001e-19 want=7.5e-19 ok=1
+noise [0] corr 2 got=0 want=0 ok=1
+noise [1] got=thermal(a,b)#1 want=thermal(a,b)#1 ok=1
+noise [1] white got=2.5e-19 want=2.5e-19 ok=1
+noise [1] corr 3 got=1 want=1 ok=1
+noise [2] got=thermal(b,c)#2 want=thermal(b,c)#2 ok=1
+noise [2] white got=7.500000000000001e-19 want=7.5e-19 ok=1
+noise [3] got=thermal(b,c)#1 want=thermal(b,c)#1 ok=1
+noise [3] white got=2.5e-19 want=2.5e-19 ok=1

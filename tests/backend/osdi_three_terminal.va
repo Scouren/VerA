@@ -1,0 +1,42 @@
+//@ check: osdi
+//@ revisions: cutoff triode saturation reversed describe
+//@[cutoff] eval: d=1.2 g=0.3 s=0.1
+//@[triode] eval: d=0.35 g=1.6 s=0.1
+//@[saturation] eval: d=1.8 g=1.1 s=0.05 kp=3e-4 inst.$mfactor=4
+//@[reversed] eval: d=-0.4 g=1.3 s=0.2 inst.vth=0.5
+//@[describe] run: --describe
+// A three-terminal device with conditionals: a square-law transistor with channel-length
+// modulation, a gate-source charge and a gate-drain charge that is only there when the
+// drain is above the source. Each region of operation is one revision; in each, what the
+// OSDI host loads is compared with the AMIR interpreter. `describe` pins the pattern: the
+// ddt() that a bias condition switches is an unknown of its own (ddt0: its charge goes on
+// while its current is off, tests/run/ddt_bias_switch.va), the other one a charge of the
+// nodes, and the entries (d, s) and (s, d) are resistive only.
+`include "disciplines.vams"
+module nmos3(d, g, s);
+  inout d, g, s;
+  electrical d, g, s;
+  parameter real kp = 2e-4 from (0:inf);
+  parameter real vth = 0.7;
+  parameter real lambda = 0.02 from [0:inf);
+  parameter real cgs = 2f from [0:inf);
+  parameter real cgd = 1f from [0:inf);
+  parameter integer nf = 2 from [1:64];
+  real vgs, vds, vov, id, igd;
+  analog begin
+    vgs = V(g, s);
+    vds = V(d, s);
+    vov = vgs - vth;
+    if (vov <= 0.0)
+      id = 0.0;
+    else if (vds < vov)
+      id = kp * (vov - vds / 2.0) * vds * (1.0 + lambda * vds);
+    else
+      id = kp / 2.0 * vov * vov * (1.0 + lambda * vds);
+    I(d, s) <+ nf * id + 1n * vds;
+    I(g, s) <+ ddt(nf * cgs * vgs);
+    igd = ddt(nf * cgd * V(g, d) * (1.0 + 0.1 * V(g, d) * V(g, d)));
+    if (vds > 0.0)
+      I(g, d) <+ igd;
+  end
+endmodule

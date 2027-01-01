@@ -1,0 +1,6 @@
+$ vera --run table.va
+noise generators got=1 want=1 ok=1
+noise [0] got=table(p,n)#0 want=table(p,n)#0 ok=1
+noise [0] name got=tbl want=tbl ok=1
+noise [0] interp got=linear want=linear ok=1
+noise [0] points got=1:9.999999999999999e-19,1000:9.999999999999997e-22,1e+06:9.999999999999997e-25 want=1:1e-18,1e3:1e-21,1e6:1e-24 ok=1

@@ -1,0 +1,9 @@
+//@ dump: pp
+//@ revisions: verilog verilogams
+//@[verilog] args: -x verilog
+//@[verilogams] args: -x verilog-ams
+// `<+` is the contribution operator where the language has one. IEEE 1364 has no such
+// token: in Verilog `a<+b` is `a < +b`, also when it comes out of a macro.
+`define LESS(x, y) x<+y
+assign lt = a<+b;
+assign m = `LESS(c, d);

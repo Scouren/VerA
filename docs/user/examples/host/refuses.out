@@ -1,0 +1,12 @@
+$ vera --emit=shared rcwatch.va
+$ vera --emit=osdi rcwatch.va
+$ vera --emit=core -o rcwatch.ll rcwatch.va
+error[VA0908]: module `rcwatch` cannot be a device of --emit=core: it uses `cross`
+  --> rcwatch.va:14:7
+   |
+14 |     @(cross(V(p, n) - vth, +1, 1n)) begin
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error: `rcwatch.va`: 1 error
+note: run `vera --explain VA0908` for a detailed explanation of the first error
+(exit 1)

@@ -1,0 +1,6 @@
+error[VA0812]: parameter `m.n.p`: the defparam was resolved to `m.n.p` before the generate blocks were elaborated, and would resolve differently once the hierarchy is complete: to `m.n.m.n.p` (IEEE 1364-2005 12.8.2)
+  --> tests/run/digital_defparam_moves.v:10:12
+   |
+10 |   defparam m.n.p = 1; //~ ERROR VA0812
+   |            ^^^^^
+

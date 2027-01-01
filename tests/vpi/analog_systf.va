@@ -1,0 +1,35 @@
+//@ check: vpi
+//@ run: analog_systf.c
+//@ args: --vpi-testbench={here}/analog_systf.c
+// Analog system tasks and functions an application registers (Verilog-AMS 12.32):
+// $sq(x, k) = k x^2 with the partial d/dx (derivtf) solving I(q) = 3 through it,
+// $cube(out, x): a task that puts (x + 1)^3 - 1 on its first argument and the partial,
+// $hold(x, period): a sample-and-hold whose captures come from acbAbsTime callbacks,
+// and the instances, branches and quantities of the analog object model (11.6).
+`include "disciplines.vams"
+module ramp(p, n);
+  inout p, n;
+  electrical p, n;
+  analog V(p, n) <+ 1000 * $abstime;
+endmodule
+module load(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ V(p, n) / 1k;
+endmodule
+module top;
+  electrical gnd, in, out, c;
+  electrical q = 1.0;
+  ground gnd;
+  real icube;
+  ramp src(.p(in), .n(gnd));
+  load ld(.p(out), .n(gnd));
+  analog begin
+    I(gnd, q) <+ 3.0;
+    I(q, gnd) <+ $sq(V(q, gnd), 1.0);
+    I(gnd, c) <+ 7.0;
+    $cube(icube, V(c, gnd));
+    I(c, gnd) <+ icube;
+    V(out, gnd) <+ $hold(V(in, gnd), 1m);
+  end
+endmodule

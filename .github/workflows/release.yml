@@ -1,0 +1,57 @@
+# A tag vX.Y.Z on main publishes the release: the packages of ci.yml, once all of it has passed.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag is the version of CMakeLists.txt and has a section in CHANGELOG.md
+        run: |
+          grep -qF "project(vera VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+          grep -q "^## ${GITHUB_REF_NAME} " CHANGELOG.md
+
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: ci
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd out && sha256sum vera* | tee SHA256SUMS)
+          awk -v tag="$GITHUB_REF_NAME" '$1 == "##" {on = $2 == tag; next} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag out/*
+
+  # As a user installs it, from the release that is online.
+  installs:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sh tools/install.sh "${GITHUB_REF_NAME#v}"
+          ~/.local/bin/vera --version | grep -F "vera ${GITHUB_REF_NAME#v},"
+          ~/.local/bin/vera --run docs/examples/diode.va

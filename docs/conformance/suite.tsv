@@ -1,0 +1,20 @@
+ispras-1364/test_12_03_07_1.v	run exited 1: error[VA0808]: port `net_r`: the net or variable declaration differs from its port declaration's range (IEEE 1364-2005 12.3.3)
+ispras-1364/test_17_08_00_1.v	run exited 1: error[VA0808]: port `net_r`: the net or variable declaration differs from its port declaration's range (IEEE 1364-2005 12.3.3)
+ivtest/ivltests/array_index_real_fail.v	ran cleanly; expected a rejection
+ivtest/ivltests/br991a.v	no PASSED line
+ivtest/ivltests/br_gh127c.v	stdout differs from br_gh127c.gold
+ivtest/ivltests/br_gh127f.v	stdout differs from br_gh127f.gold
+ivtest/ivltests/cast_int.v	no PASSED line
+ivtest/ivltests/fmonitor2.v	stdout differs from fmonitor2-vvp-stdout.gold
+ivtest/ivltests/fscanf_u.v	no PASSED line
+ivtest/ivltests/fscanf_u_warn.v	stdout differs from fscanf_u_warn.gold
+ivtest/ivltests/fscanf_z.v	no PASSED line
+ivtest/ivltests/fscanf_z_warn.v	stdout differs from fscanf_z_warn.gold
+ivtest/ivltests/monitor4.v	stdout differs from monitor4-vvp-stdout.gold
+ivtest/ivltests/pr1002a.v	stdout differs from pr1002a.gold
+ivtest/ivltests/pr1662508.v	no PASSED line
+ivtest/ivltests/pr243.v	stdout differs from pr243.gold
+ivtest/ivltests/pr3064375.v	stdout differs from pr3064375.gold
+ivtest/ivltests/queue_stat.v	stdout differs from queue_stat.gold
+ivtest/ivltests/readmem-error.v	run exited 3: warning[VA1201]: `$readmemb`: cannot open ``
+verilog-a/ch03_data_types/integer_conversion_saturates.va	1 of 3 assertion(s) reported ok=0

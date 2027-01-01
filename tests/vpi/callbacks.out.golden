@@ -1,0 +1,18 @@
+r -> 0001 at 0 (callbacks.r)
+r[1] -> 0
+x -> 0.5
+w -> 14 at 0
+read-only at 0
+next time 5000
+r -> 0010 at 5000 (callbacks.r)
+r[1] -> 1
+w -> 13 at 5
+read-write at 5000
+start of time 10000
+x -> 1.5
+r -> 0011 at 10000 (callbacks.r)
+w -> 12 at 10
+start of time 12000
+display at 15000
+value changes: r 3, w 3, x 2, r[1] 2
+callbacks: 63 checks, 0 failed

@@ -1,4 +1,0 @@
-$ vera --run lte.va
-qsite count got=2 want=2 ok=1
-qsite[0] got=g+ s- lte want=g+ s- lte ok=1
-qsite[1] got=s- b+ nolte want=s- b+ nolte ok=1

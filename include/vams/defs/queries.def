@@ -1,0 +1,21 @@
+// The memoised queries of the incremental engine (src/driver/session.cpp).
+//
+// QUERY(Name, "name")
+// Batch mode calls the same stage functions directly; a query is only a memoising
+// wrapper with a key, a dependency list and a fingerprint for early cut-off.
+#ifndef QUERY
+#define QUERY(name, cli)
+#endif
+QUERY(Source,       "source")        // input: text of a file                        key: FileId
+QUERY(Tokens,       "tokens")        // raw tokens of one file                       key: FileId
+QUERY(Preprocessed, "preprocessed")  // token stream of a compilation unit           key: root FileId
+QUERY(Ast,          "ast")           // syntax tree                                  key: root FileId
+QUERY(ItemTree,     "item_tree")     // declaration summary; the invalidation firewall
+QUERY(ModuleText,   "module_text")   // the tokens of one module, wherever they stand    key: stable module id
+QUERY(ModuleSig,    "module_sig")    // interface of a module: ports, params, instances   key: stable module id
+QUERY(Globals,      "globals")       // natures and disciplines                      key: root FileId
+QUERY(ModuleHir,    "module_hir")    // typed HIR of one module                      key: stable module id
+QUERY(ConstValue,   "const_value")   // parameter values of a module in a ParamEnv   key: (module id, env id)
+QUERY(Elaborate,    "elaborate")     // instance hierarchy                           key: root FileId
+QUERY(ModuleAmir,   "module_amir")   // optimised analog IR of one module            key: stable module id
+#undef QUERY

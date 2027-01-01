@@ -1,0 +1,11 @@
+15000
+x
+--- diagnostics ---
+error[VA1200]: run-time error: function `f` recursed until its calls took all the stack there is
+ --> tests/run/recursion_deep_expression.v:7:249
+  |
+7 | ...+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(n+(f(n+1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))));
+  |                                                                                                                     ^^^^^
+
+error: `tests/run/recursion_deep_expression.v`: 1 error
+note: run `vera --explain VA1200` for a detailed explanation of the first error

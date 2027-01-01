@@ -1,0 +1,6 @@
+error[VA0808]: port `in`: the sizes of the port (2 bits) and the net connected to it (1) shall match (Verilog-AMS 6.5.7.1; IEEE 1364-2005 12.3.9.2 extends or truncates under --std=1364-2005)
+  --> tests/run/digital_port_width_vams.v:12:15
+   |
+12 |   copy c1(o1, i1); //~ ERROR VA0808
+   |               ^^
+

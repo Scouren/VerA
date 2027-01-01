@@ -1,0 +1,8 @@
+//@ args: --run
+// LRM 9.7.1: the statement of the event that calls $finish runs once, and prints once; final_step follows.
+`timescale 1ns/1ps
+`include "disciplines.vams"
+//! solve
+//! print none
+//! time 0,1n,2n,3n
+module m(p); inout p; electrical p; reg a; initial begin a=0; #2 a=1; end integer n; analog initial n=0; analog begin V(p)<+0; @(posedge a) begin n=n+1; $strobe("s %0d",n); $finish; end @(final_step) $strobe("final %0d",n); end endmodule

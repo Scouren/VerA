@@ -1,0 +1,12 @@
+//@ stage: sema
+// driver_update is a digital event control of a connect module, not an analog event (LRM 9.22.5).
+`include "disciplines.vams"
+module analog_event(p, n);
+  inout p, n;
+  electrical p, n;
+  real hits;
+  analog begin
+    @(driver_update p) hits = hits + 1;   //~ ERROR VA0611
+    I(p, n) <+ V(p, n);
+  end
+endmodule

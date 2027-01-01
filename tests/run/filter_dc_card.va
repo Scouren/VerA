@@ -1,0 +1,11 @@
+//@ args: --run
+// A card moves a pole of a filter to DC (d0 = 0): as in filter_dc_loop.va, whatever the default is.
+//! param d0 = 0
+//! solve
+//! print none
+//! time 0, 1
+//! wave V(in) = 2, 2
+`include "disciplines.vams"
+module filter_dc_card(in); inout in; electrical in, a; parameter real d0 = 1.0;
+ analog begin V(a) <+ laplace_nd(V(in) - V(a), '{1.0}, '{d0, 1.0}); $strobe("%g %g", $abstime, V(a)); end
+endmodule

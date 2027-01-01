@@ -1,0 +1,20 @@
+//@ args: --run
+// `//! limit OLD -> NEW`: the runner's step from the iterate evaluated last (the bias with
+// the entries before `->`) to the proposed one (the bias): nothing is limited, and the
+// model refuses `old` as a solution with $discontinuity(-1) (LRM 9.17.1).
+// $simparam reads the module's `timescale, in seconds (9.15).
+//! print none
+//! bias V(p) = 0.9, V(n) = 0
+//! limit V(p) = 0.3 -> V(p) = 0.9, converged = 1
+//! limit V(p) = 0.8 -> V(p) = 0.9, converged = 0
+//! limit -> converged = 0
+`timescale 10ns/100ps
+`include "disciplines.vams"
+module limit_verdict(p, n);
+  inout p, n; electrical p, n;
+  analog begin
+    if (V(p, n) > 0.7) $discontinuity(-1);
+    I(p, n) <+ V(p, n);
+    $strobe("unit %g precision %g", $simparam("timeUnit"), $simparam("timePrecision"));
+  end
+endmodule

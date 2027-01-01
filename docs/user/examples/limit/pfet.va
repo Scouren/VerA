@@ -1,0 +1,44 @@
+// A PMOS transistor limited as SPICE does it, by hand. `type` is -1, so every
+// voltage below is counted in the transistor's own frame, where it is positive
+// when the device conducts: vgs = type * V(g, si), and so on. vto = 0.7.
+//
+// The cold start. The calls give vgs = vto + 0.1 = 0.8, vds = 0.1 and
+// vbs = -1, and g, the port with the lowest number in the tree, is at 0 V:
+//   si = 0 + 0.8 = 0.8    di = si - 0.1 = 0.7    b = si + 1 = 1.8
+//
+// The limit. From 0 V everywhere, Newton proposes g = -5, di = -5: vgs = 5 and
+// vds = 5.
+//   1. vds was 0, so the source's leg of the gate leads. fetlim: it was off
+//      (0 < vto) and rises past vto + 0.5, so vgs = 1.2, and si moves to -3.8.
+//   2. The channel has vds = 1.2 then, and limvds leaves that (below 4).
+//   3. The bulk follows its source: pnjlim takes the iterate's own vbs, 0,
+//      against 0 before, which is no step, so b = si = -3.8.
+// A point proposed again moves nothing, and is a solution.
+//! bias V(g) = -5.0, V(si) = 0.0, V(di) = -5.0, V(b) = 0.0
+//! print none
+//! seed V(g) = 0.0, V(si) = 0.8, V(di) = 0.7, V(b) = 1.8
+//! limit V(g) = 0, V(si) = 0, V(di) = 0, V(b) = 0 -> V(si) = -3.8, V(di) = -5.0, V(b) = -3.8, converged = 0
+//! limit -> V(si) = 0.0, V(di) = -5.0, V(b) = 0.0, converged = 1
+`include "disciplines.vams"
+
+module pfet(d, g, s, b);
+  inout d, g, s, b;
+  electrical d, g, s, b, di, si;
+  parameter integer type = -1 from [-1:1] exclude 0;
+  parameter real vto = 0.7;
+  parameter real vt = 0.025 from (0:1];
+  parameter real vcrit = 0.6 from (0:1];
+  real vgs, vgd, vds, vbs, vbd;
+  analog begin
+    vgs = type * $limit(V(g, si), "fetlimds", vto, type, vto + 0.1);
+    vgd = type * $limit(V(g, di), "fetlimds", vto, type);
+    vds = type * $limit(V(di, si), "limvds", type, 0.1);
+    vbs = type * $limit(V(b, si), "pnjlimds", vt, vcrit, type, -1.0);
+    vbd = type * $limit(V(b, di), "pnjlimds", vt, vcrit, type);
+    I(d, di) <+ V(d, di) / 10;
+    I(s, si) <+ V(s, si) / 10;
+    I(di, si) <+ type * 1e-3 * (vds + 0.1 * (vgs + vgd));
+    I(b, si) <+ type * 1e-14 * (limexp(vbs / vt) - 1);
+    I(b, di) <+ type * 1e-14 * (limexp(vbd / vt) - 1);
+  end
+endmodule

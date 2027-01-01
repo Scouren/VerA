@@ -1,0 +1,15 @@
+$ vera --strict-lrm bus.va
+error[VA0640]: port `a`: the range `[1:0]` stands only in the declaration of its direction
+ --> bus.va:6:14
+  |
+4 |   inout [1:0] a;
+  |               - its direction is declared here
+ ...
+6 |   electrical a, n;
+  |              ^ without the range here
+  |
+  = help: write `[1:0]` in both declarations (LRM 6.5.2.2)
+
+error: `bus.va`: 1 error
+note: run `vera --explain VA0640` for a detailed explanation of the first error
+(exit 1)

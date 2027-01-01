@@ -1,0 +1,11 @@
+$ vera --run comparator.vams
+0 ns: q = 0
+t = 0  V(in) = 0  q = 0
+t = 1e-08  V(in) = 0.4  q = 0
+15 ns: q = 1
+t = 1.50005e-08  V(in) = 0.60002  q = 1
+t = 2e-08  V(in) = 0.8  q = 1
+t = 3e-08  V(in) = 1.2  q = 1
+36 ns: q = 0
+t = 3.60005e-08  V(in) = 0.59995  q = 0
+t = 4e-08  V(in) = 0.2  q = 0

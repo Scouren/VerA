@@ -1,0 +1,36 @@
+warning[VA0815]: a 4-bit expression on a terminal of a primitive, which is one bit: only its least significant bit is connected (IEEE 1364-2005 7.1.6)
+  --> tests/run/ieee1364_refused_more.v:11:14
+   |
+11 |   and g1(y1, v, 1'b1);          //~ WARN VA0815
+   |              ^
+
+warning[VA0815]: a 4-bit expression on a terminal of a primitive, which is one bit: only its least significant bit is connected (IEEE 1364-2005 7.1.6)
+  --> tests/run/ieee1364_refused_more.v:12:14
+   |
+12 |   two u1(y2, v, 1);             //~ WARN VA0815
+   |              ^
+
+error[VA0813]: instance `u2`: an input terminal of a UDP is one bit, or one per instance of an array (IEEE 1364-2005 7.1.6)
+  --> tests/run/ieee1364_refused_more.v:13:24
+   |
+13 |   two u2[2:0](w, 1'b1, v);      //~ ERROR VA0813
+   |                        ^
+
+error[VA0806]: invalid call of `$display`: `%q` is not a conversion (IEEE 1364-2005 Tables 17-1 and 17-2)
+  --> tests/run/ieee1364_refused_more.v:15:14
+   |
+15 |     $display("%q", 1);          //~ ERROR VA0806
+   |              ^^^^
+
+error[VA0806]: invalid call of `$write`: `%y` is not a conversion (IEEE 1364-2005 Tables 17-1 and 17-2)
+  --> tests/run/ieee1364_refused_more.v:16:12
+   |
+16 |     $write("%d %y", 1, 2);      //~ ERROR VA0806
+   |            ^^^^^^^
+
+warning[VA0815]: `$finish`: its argument is 0, 1 or 2 (IEEE 1364-2005 Table 17-12); this one counts as 1
+  --> tests/run/ieee1364_refused_more.v:17:5
+   |
+17 |     $finish(7);                 //~ WARN VA0815
+   |     ^^^^^^^^^
+

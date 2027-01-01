@@ -1,0 +1,10 @@
+50 thread 00000006
+100 thread 00000007
+150 thread 00000005
+200 thread 00000004
+250 thread 00000006
+300 thread 00000007
+350 thread 00000005
+400 thread 00000004
+--- diagnostics ---
+$finish in top at time 485 (time unit 1s)

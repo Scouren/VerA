@@ -1,0 +1,20 @@
+// A parameter a generate construct depends on, here through a child's override, and that the code reads as
+// well: a card that changes it is refused, not computed with the structure of the default (LRM 3.4, 6.6).
+// One that no structure depends on stays free.
+//@ host[same]: x.p=1 sel=0 g=2 eval
+//@ host[other]: x.p=1 sel=1 eval
+//@ host-exit[other]: 3
+`include "disciplines.vams"
+module part(p);
+  inout p; electrical p;
+  parameter integer kind = 0;
+  if (kind == 1) begin analog I(p) <+ 100.0 * V(p); end
+  else begin analog I(p) <+ V(p); end
+endmodule
+module st(p);
+  inout p; electrical p;
+  parameter integer sel = 0;
+  parameter real g = 1.0;
+  part #(.kind(sel)) u(p);
+  analog I(p) <+ g * V(p) * (1 + 0 * sel);
+endmodule

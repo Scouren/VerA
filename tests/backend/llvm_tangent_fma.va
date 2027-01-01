@@ -1,0 +1,22 @@
+//@ check: filecheck
+//@ dump: llvm
+//@ args: --target-cpu=x86-64-v3
+// Nothing is contracted: neither the model's arithmetic nor a derivative's gets LLVM's
+// `contract` flag or a fused multiply-add of the emitter's, on a CPU that has it. So every
+// kernel computes the same bits, on every CPU and with every LLVM (docs/backend.md M2;
+// unittests/test_math.cpp compares them).
+`include "disciplines.vams"
+module fma(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real g = 2.0 from (0:inf);
+  real v;
+  analog begin
+    v = V(a, b);
+    I(a, b) <+ g * v * v * v + sin(v) * v;
+  end
+endmodule
+// CHECK: define i32 @fma_eval_nodes(
+// CHECK-NOT: contract double
+// CHECK-NOT: @llvm.fma
+// CHECK: ret i32

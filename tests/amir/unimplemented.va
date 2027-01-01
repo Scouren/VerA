@@ -1,0 +1,13 @@
+//@ stage: lower
+// Valid source that the lowering cannot translate yet is an error, never silently wrong code.
+// (Nothing of this file is such a construct any more: `ddx` with respect to a flow that is
+// no unknown of the system is 0, LRM 4.5.6.)
+`include "disciplines.vams"
+module m(a, b);
+  inout a, b;
+  electrical a, b;
+  analog begin
+    I(a, b) <+ V(a, b);
+    $strobe("%g", ddx(V(a, b), I(a, b)));
+  end
+endmodule

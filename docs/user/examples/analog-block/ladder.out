@@ -1,0 +1,4 @@
+$ vera --run ladder.va
+count 3, mode 0: g = 0.00183333 S, I = 0.000916667 A
+$ vera --run --param mode=1 ladder.va
+count 3, mode 1: g = 0.00183333 S, I = 0.00183333 A

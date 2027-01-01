@@ -1,0 +1,14 @@
+//@ check: ui
+// What a netlist says and VerA does not use is reported (LRM E.2: the flavour is the tool's).
+//! spice .MODEL DM D IS=1E-15 LEVEL=1 ISR=1E-12
+//! spice .OPTIONS RELTOL=1E-4
+//! spice R9 A 0 1
+//! spice .SUBCKT S A
+//! spice D1 A 0 DM
+//! spice .ENDS
+//! spice .TRAN 1N 1U
+`include "disciplines.vams"
+module m(p); inout p; electrical p; s x(p); endmodule
+//~? WARN VA1304 gives `ISR`, which `diode` has no parameter for
+//~? WARN VA1304 the card `.OPTIONS` is not read
+//~? WARN VA1304 the card `R9` is outside a subcircuit

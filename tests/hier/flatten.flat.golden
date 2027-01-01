@@ -1,0 +1,26 @@
+  nature Voltage;
+  units = "V";
+  access = V;
+  abstol = 1u;
+endnature
+  nature Current;
+  units = "A";
+  access = I;
+  abstol = 1p;
+endnature
+  discipline electrical;
+  potential Voltage;
+  flow Current;
+enddiscipline
+  module top (p, n);
+  parameter real total = 3k;
+  parameter real \upper.r  = total / 3 from (0 : inf);
+  parameter real \leg[0].r.r  = total * (0 + 1) from (0 : inf);
+  parameter real \leg[1].r.r  = total * (1 + 1) from (0 : inf);
+  inout p, n;
+  electrical p, n, mid;
+  analog I (p, mid) <+ V (p, mid) / \upper.r ;
+  analog I (mid, n) <+ V (mid, n) / \leg[0].r.r ;
+  analog I (mid, n) <+ V (mid, n) / \leg[1].r.r ;
+  analog $strobe ("upper.r=%g leg[1].r=%g V=%g", \upper.r , \leg[1].r.r , V (mid));
+endmodule

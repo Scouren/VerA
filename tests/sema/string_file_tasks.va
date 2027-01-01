@@ -1,0 +1,39 @@
+//@ stage: sema
+// The tasks and functions that write or read text (LRM 9.4.1, 9.5): what they assign
+// must be a variable of the right type, descriptors are numbers, names and formats are
+// strings. A sized literal with x/z digits is not analog yet.
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  string text;
+  integer k, fd;
+  real x;
+  parameter integer pk = 1;
+  analog begin
+    $sformat(text, "%d", k);
+    $swrite(text, "k=", k);
+    k = $sscanf(text, "%d %g", k, x);
+    k = $fgets(text, fd);
+    $sformat(k, "%d", k);               //~ ERROR VA0308
+    $sformat(text);                     //~ ERROR VA0308
+    $sformat("lit", "%d", k);           //~ ERROR VA0307
+    $sformat(text, "%d");               //~ ERROR VA0602
+    k = $sscanf(text, "%d", 3);         //~ ERROR VA0307
+    k = $sscanf(text, "%d", pk);        //~ ERROR VA0307
+    k = $sscanf(text, "%d", V(p));      //~ ERROR VA0307
+    k = $sscanf(k, "%d", k);            //~ ERROR VA0308
+    k = $fgets(k, fd);                  //~ ERROR VA0308
+    k = $fgets(text, text);             //~ ERROR VA0308
+    $fclose(text);                      //~ ERROR VA0308
+    $fdisplay(text, "x");               //~ ERROR VA0308
+    $fdisplay(fd, "%d");                //~ ERROR VA0602
+    fd = $fopen(3, "r");                //~ ERROR VA0308
+    $discontinuity(1, 2);               //~ ERROR VA0309
+    $bound_step();                      //~ ERROR VA0309
+    $bound_step("a");                   //~ ERROR VA0308
+    $strobe("%d", 8'bxx);               //~ ERROR VA0902
+    x = k + 8'hFF + 'sd3;
+    I(p, n) <+ V(p, n) * x;
+  end
+endmodule

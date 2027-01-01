@@ -1,0 +1,16 @@
+# The user documentation, https://scouren.github.io/VerA/: `mdbook build docs/user`. Every `.out` transcript that a page includes is
+# run again by tools/doctest.py.
+[book]
+title = "VerA"
+description = "Learn Verilog-AMS, and compile and run it with VerA"
+language = "en"
+src = "."
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/Scouren/VerA"
+edit-url-template = "https://github.com/Scouren/VerA/edit/main/docs/user/{path}"
+additional-js = ["verilog-ams.js"]

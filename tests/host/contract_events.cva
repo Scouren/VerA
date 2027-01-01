@@ -1,0 +1,39 @@
+// The device contract's state, events and outputs: a memory variable (an op-var), timer
+// breakpoints, a crossing that rejects a step, $bound_step, $strobe text, $error in the
+// status latch, $param_given, $port_connected, $simparam, $mfactor read by the model,
+// and the card's checks (shape, integer, range).
+//@ host[describe]: describe
+//@ host[checks]: x.p=0.7 checks
+//@ host[tran]: x.p=0.2 ramp.p=1000 tran 2.5e-4 4
+//@ host[given]: x.p=0.7 g=0.002 host.connected=2 mode=2 inst.$mfactor=2 eval tran 1e-3 1
+//@ host[shape]: cells=4 eval
+//@ host[unread]: x.p=0.7 unused=4 eval
+//@ host-exit[shape]: 3
+//@ host[integer]: mode=1.5 eval
+//@ host-exit[integer]: 3
+//@ host[fatal]: x.p=0.7 mode=0 static eval
+//@ host[rebind]: x.p=0.7 tran 1e-3 2 rebind g=0.004 eval texts rebind mode=0 where t=7 tran eval texts rebind g=-1
+`include "disciplines.vams"
+module ev(p, n, q);
+  inout p, n, q;
+  electrical p, n, q;
+  parameter real g = 1m from (0:inf);
+  parameter integer mode = 1 from [0:2];
+  parameter real unused = 3;       // nothing reads it: any value
+  parameter integer cells = 3;     // an array's bound: fixed at compile time
+  integer count = 0;
+  real last = -1;
+  real copy[0:cells];
+  analog begin
+    @(timer(0, 1e-3)) count = count + 1;
+    @(cross(V(p, n) - 0.5, +1, 1e-9)) last = $abstime;
+    copy[1] = g;
+    I(p, n) <+ copy[1] * V(p, n) * $mfactor + count * 1e-6 + last * 1e-9;
+    if ($port_connected(q)) I(q) <+ V(q) * g;
+    if ($param_given(g)) I(p, n) <+ 1e-9;
+    $bound_step(2e-4);
+    if (mode == 2) $error("mode two");
+    if (mode == 0) $fatal(0, "mode zero");
+    $strobe("t=%g count=%d gmin=%g", $abstime, count, $simparam("gmin", 0));
+  end
+endmodule

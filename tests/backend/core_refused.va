@@ -1,0 +1,16 @@
+// What --emit=core has no place for is refused by name, each with its place.
+//@ args: --emit=core
+`include "disciplines.vams"
+module core_refused(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real g = 1e-3;
+  real x;
+  analog initial x = 1.0;   //~ ERROR VA0908
+  analog begin
+    @(initial_step) x = g;   //~ ERROR VA0908
+    I(a, c) <+ x * V(a, c);
+    I(a, c) <+ g * idtmod(V(a, c), 0.0, 1.0);   //~ ERROR VA0908
+    $bound_step(1e-6);   //~ ERROR VA0908
+  end
+endmodule

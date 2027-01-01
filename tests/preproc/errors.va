@@ -1,0 +1,18 @@
+//@ stage: pp
+`define TWICE(x) ((x) + (x))
+`define LOOP `LOOP           //~ ERROR VA0107
+`define LIMIT 10
+`define LIMIT 20            //~ WARN VA0109
+`default_discipline electrical electrical //~ ERROR VA1100
+a = `LIMT;                  //~ ERROR VA0101
+b = `TWICE(1, 2);           //~ ERROR VA0108
+c = `TWICE;                 //~ ERROR VA0108
+d = `LOOP;
+`include "no_such_file.vams" //~ ERROR VA0105
+`include                    //~ ERROR VA0102
+`include "disciplines.vams" stray //~ ERROR VA1100
+`else                       //~ ERROR VA0104
+`endif                      //~ ERROR VA0104
+`begin_keywords "VAMS-9.9"  //~ ERROR VA0111
+`ifdef NEVER_CLOSED         //~ ERROR VA0103
+hidden = 1;

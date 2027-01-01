@@ -1,0 +1,17 @@
+//@ args: --run
+// A one-terminal potential source of one instance and a flow contribution of another to
+// (out, gnd) with `ground gnd`: (out, gnd) is the branch (out), so the second instance
+// gets a branch of its own (isolateBranches) and does not switch the source off.
+//! analysis static
+//! solve
+//! print none
+`include "disciplines.vams"
+module src(out); inout out; electrical out; analog V(out) <+ 1.5; endmodule
+module ld(p, n); inout p, n; electrical p, n; analog I(p, n) <+ V(p, n) / 1k; endmodule
+module tb;
+  electrical out, gnd;
+  ground gnd;
+  src s(.out(out));
+  ld l(.p(out), .n(gnd));
+  analog $strobe("V(out) = %g", V(out));
+endmodule

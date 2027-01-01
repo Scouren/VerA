@@ -1,0 +1,57 @@
+error[VA0303]: `Q` is not an access function of discipline `electrical`
+  --> tests/sema/access.va:11:9
+   |
+11 |     x = Q(a, b);                      //~ ERROR VA0303
+   |         ^ not defined by this discipline
+   |
+   = help: discipline `electrical` provides `V` (potential) and `I` (flow)
+
+error[VA0305]: nets `a` and `t` have different disciplines (`electrical` and `thermal`)
+  --> tests/sema/access.va:12:9
+   |
+12 |     x = V(a, t);                      //~ ERROR VA0305
+   |         ^^^^^^ no single potential or flow exists between these nets
+
+error[VA0304]: access function `V` takes one branch, or one or two nets
+  --> tests/sema/access.va:13:9
+   |
+13 |     x = V(a, b, t);                   //~ ERROR VA0304
+   |         ^^^^^^^^^ expected a branch, or one or two nets
+
+error[VA0304]: access function `V` takes one branch, or one or two nets
+  --> tests/sema/access.va:14:9
+   |
+14 |     x = V(1.0);                       //~ ERROR VA0304
+   |         ^^^^^ expected a branch, or one or two nets
+
+error[VA0302]: cannot find net or branch `nope` in this scope
+  --> tests/sema/access.va:15:11
+   |
+15 |     x = V(nope);                      //~ ERROR VA0302
+   |           ^^^^ not declared
+
+error[VA0313]: net `w` has no discipline
+  --> tests/sema/access.va:16:9
+   |
+ 3 | module probes(a, b, t, w);
+   |                        - net declared here
+  ...
+16 |     x = V(w);                         //~ ERROR VA0313
+   |         ^^^ an access function needs a net with a discipline
+   |
+   = help: declare it with a discipline, e.g. `electrical w;` after `include "disciplines.vams"
+
+error[VA0311]: net `a` cannot be used as a value
+  --> tests/sema/access.va:17:9
+   |
+17 |     x = a + 1;                        //~ ERROR VA0311
+   |         ^ a net has no value by itself
+   |
+   = help: write `V(a)` for its potential or `I(a)` for its flow
+
+error[VA0311]: branch `br` cannot be used as a value
+  --> tests/sema/access.va:18:9
+   |
+18 |     x = br;                           //~ ERROR VA0311
+   |         ^^ not a value
+

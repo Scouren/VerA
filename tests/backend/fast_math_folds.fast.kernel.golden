@@ -1,0 +1,19 @@
+module folds  nets(a, b)  params(g=0.001)  states(0)
+  b0:
+    %0 = const 0
+    %1 = potential a, b
+    %2 = param g
+    %3 = mul %2, %1
+    %4 = neg %2
+    contrib_flow a, b, %3
+    jac_resist @5, a, %2
+    jac_resist @5, b, %4
+    ret
+  batch: one instance per SIMD lane
+  node form: 2 nodes (2 nets, 0 branch flows, 0 implicit), 4 Jacobian entries (4 resistive, none depends on the bias, 0 reactive)
+    current into: a b
+    charge into: -
+    (a, a)  resist:param
+    (a, b)  resist:param
+    (b, a)  resist:param
+    (b, b)  resist:param

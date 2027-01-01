@@ -1,0 +1,36 @@
+error[VA0633]: invalid concatenation: an unsized constant is not an operand of a concatenation
+  --> tests/sema/concat.va:11:10
+   |
+11 |     k = {1, 4'b0101};                       //~ ERROR VA0633
+   |          ^ give it a size, as in 8'd1
+
+error[VA0633]: invalid concatenation: a replication count is not negative (it is -1)
+  --> tests/sema/concat.va:12:10
+   |
+12 |     k = {-1{4'd3}};                         //~ ERROR VA0633
+   |          ^^ the count
+
+error[VA0633]: invalid concatenation: a real value is not an operand of a concatenation
+  --> tests/sema/concat.va:13:10
+   |
+13 |     k = {x};                                //~ ERROR VA0633
+   |          ^ a real
+
+error[VA0633]: invalid concatenation: a concatenation of nothing but zero replications has no bits
+  --> tests/sema/concat.va:14:9
+   |
+14 |     k = {{0{1'b1}}};                        //~ ERROR VA0633
+   |         ^^^^^^^^ size zero
+
+error[VA0633]: invalid concatenation: the count of an integer replication is a constant
+  --> tests/sema/concat.va:15:9
+   |
+15 |     k = {k{4'd3}};                          //~ ERROR VA0633
+   |         ^^^^^^^ known only during simulation
+
+error[VA0633]: invalid concatenation: a replication count known only during simulation is an integer
+  --> tests/sema/concat.va:16:10
+   |
+16 |     s = {x{"a"}};                           //~ ERROR VA0633
+   |          ^ a real count here
+

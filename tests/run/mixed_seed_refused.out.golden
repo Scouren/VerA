@@ -1,0 +1,2 @@
+--- diagnostics ---
+vera: --run: directive `//! seed` of a mixed-signal design is not supported by the reference runner yet

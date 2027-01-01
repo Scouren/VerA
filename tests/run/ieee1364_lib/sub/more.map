@@ -1,0 +1,1 @@
+library C ../c.lv;                   // relative to this file

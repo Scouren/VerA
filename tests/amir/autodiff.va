@@ -1,0 +1,22 @@
+//@ dump: amir
+// After the default pipeline every contribution is followed by its Jacobian entries:
+// d/dV(net) for each net it depends on, split into resistive and reactive parts.
+`include "disciplines.vams"
+module rc(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 1k;
+  parameter real c = 1p;
+  analog begin
+    I(a, b) <+ V(a, b) / r;
+    I(a, b) <+ ddt(c * V(a, b));
+  end
+endmodule
+// CHECK: contrib_flow a, b
+// CHECK-NEXT: jac_resist @[[#]], a
+// CHECK-NEXT: jac_resist @[[#]], b
+// CHECK: = ddt
+// CHECK-NEXT: contrib_flow a, b
+// CHECK-NEXT: jac_react @[[#]], a
+// CHECK-NEXT: jac_react @[[#]], b
+// CHECK-NEXT: ret

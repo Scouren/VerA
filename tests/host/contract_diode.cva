@@ -1,0 +1,35 @@
+// The device contract (runtime/vams_model.h) of a diode with everything a SPICE device
+// has: a series resistance that the card can turn into a short (collapse), $limit with
+// pnjlim, a junction charge, shot and flicker noise, an AC stimulus.
+//@ host[describe]: describe
+//@ host[checks]: x.a=0.7 x.ai=0.7 cj=1e-12 inst.$mfactor=2 checks
+//@ host[eval]: x.a=0.7 x.ai=0.7 cj=1e-12 eval collapse noise 1000 noise 0 ac
+//@ host[series]: x.a=0.7 x.ai=0.65 rs=10 checks collapse eval
+//@ host[threads]: x.a=0.7 x.ai=0.7 batch-threads 1000
+//@ host[newton]: x.a=0.9 x.ai=0.9 newton 4
+//@ host[mfactor]: x.a=0.7 x.ai=0.7 inst.$mfactor=3 eval noise 10 ac
+//@ host[range]: n=0 eval
+//@ host-exit[range]: 3
+`include "disciplines.vams"
+`include "constants.vams"
+module vdiode(a, c);
+  inout a, c;
+  electrical a, c, ai;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1 from (0:inf);
+  parameter real cj = 0 from [0:inf);
+  parameter real rs = 0 from [0:inf);
+  real vd, id, vte, vcrit;
+  analog begin
+    vte = n * $vt;
+    vcrit = vte * ln(vte / (`M_SQRT2 * is));
+    vd = $limit(V(ai, c), "pnjlim", vte, vcrit);
+    id = is * (exp(vd / vte) - 1);
+    I(ai, c) <+ id;
+    I(ai, c) <+ ddt(cj * V(ai, c));
+    I(ai, c) <+ white_noise(2 * `P_Q * id, "shot");
+    I(ai, c) <+ flicker_noise(1e-20 * id, 1.0, "flicker");
+    if (rs > 0) I(a, ai) <+ V(a, ai) / rs; else V(a, ai) <+ 0;
+    I(a, c) <+ ac_stim("ac", 1.0, 0.5);
+  end
+endmodule

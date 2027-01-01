@@ -1,0 +1,21 @@
+//@ stage: sema
+`include "disciplines.vams"
+module operators(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter integer mode = 1;
+  parameter real bad = ddt(1.0);      //~ ERROR VA0401
+  real q;
+  analog begin
+    q = 1p * V(a, b);
+    if (mode == 1)                    // a constant condition: allowed
+      I(a, b) <+ ddt(q);
+    if (V(a, b) > 0)
+      I(a, b) <+ ddt(q);              //~ ERROR VA0310
+    if (V(a, b) > 0) begin
+      if (mode == 1)
+        I(a, b) <+ ddt(q) + idt(q);   //~ ERROR VA0310
+                                      //~| ERROR VA0310
+    end
+  end
+endmodule

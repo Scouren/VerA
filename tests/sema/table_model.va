@@ -1,0 +1,16 @@
+//@ stage: sema
+// $table_model rules (LRM 9.21).
+`include "disciplines.vams"
+module table_model_rules(p);
+  inout p;
+  electrical p;
+  real xs[0:2], fs[0:1], v;
+  analog begin
+    v = $table_model(V(p), xs, fs);                   //~ ERROR VA0634
+    v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1LLL");   //~ ERROR VA0634
+    v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1X");     //~ ERROR VA0634
+    v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1,1");    //~ ERROR VA0634
+    v = $table_model(V(p), '{0.0, 1.0}, '{0.0, 1.0}, "1;2");    //~ ERROR VA0634
+    I(p) <+ V(p) + v;
+  end
+endmodule

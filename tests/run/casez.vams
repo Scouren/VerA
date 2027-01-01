@@ -1,0 +1,12 @@
+//@ args: --run
+// casez / casex in an analog block (Verilog-AMS, Annex C): don't-care label digits.
+//! print none
+`include "disciplines.vams"
+module m(p); inout p; electrical p; integer s, r, q;
+analog begin
+  s = 6;
+  casez (s) 4'b01?0: r = 1; default: r = 2; endcase
+  casex (s) 4'b1xx0: q = 1; 4'b0x10: q = 3; default: q = 2; endcase
+  $strobe("%0d %0d", r, q);
+  I(p) <+ V(p);
+end endmodule

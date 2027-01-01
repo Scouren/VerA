@@ -1,0 +1,21 @@
+//@ args: --run --param a=3
+// Parameter set-up code (AmirModule::setup): a default that depends on another parameter
+// is computed from the card, so `--param a=3` moves `b` too; a given `c` is not touched;
+// `n` is an integer and the card's 7.6 rounds; the string default follows its parameter.
+//! param c = 5
+//! print none
+`include "disciplines.vams"
+module dependent_params(p);
+  inout p;
+  electrical p;
+  parameter real a = 1.0;
+  parameter real b = 2 * a from (0:10);
+  parameter real c = a + 100;
+  parameter integer n = 7.6;
+  parameter integer m = n * 2;
+  parameter string s = "x";
+  analog begin
+    $strobe("a=%g b=%g c=%g n=%0d m=%0d s=%s", a, b, c, n, m, s);
+    I(p) <+ V(p);
+  end
+endmodule

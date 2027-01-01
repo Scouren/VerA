@@ -1,0 +1,7 @@
+t=1 w=0 wa=0 wo=0 lo=0 hi=1 bus=zzzz
+gates and=0 nor=1 bufif1=z pulled=1 Pu1 HiZ
+t=2 w=x wa=0 wo=1 weak=0 St0
+t=3 bus=1010 bufif1=1 St1
+t=4 w=1 and=1 nor=0 y=1
+t=9 y=1
+t=15 y=1

@@ -1,0 +1,23 @@
+//@ stage: sema
+// The final value of every parameter of every instance is checked against its declared
+// range, at the instance that gave it (the hierarchy is flattened first).
+`include "disciplines.vams"
+module res(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 1k from (0:inf);
+  analog I(a, b) <+ V(a, b) / r;
+endmodule
+module stage(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real load = 1k;
+  res #(.r(load - 1k)) r1 (a, b);     //~ ERROR VA0403
+endmodule
+module top(a, b);
+  inout a, b;
+  electrical a, b;
+  res #(.r(0)) r4 (a, b);             //~ ERROR VA0403
+  res r3 (a);                         // an ordered list may leave the last ports unconnected
+  stage s1 (a, b);
+endmodule

@@ -1,0 +1,20 @@
+//@ check: backend
+//@ revisions: o2 o0
+//@ eval: a=0.8 b=-0.3 c=0.4
+//@[o0] args: -O0
+// The same quotients and remainders through the LLVM back end: scalar and batch
+// kernels against the interpreter.
+`include "disciplines.vams"
+module quotients(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real r = 2.5;
+  real u, w;
+  analog begin
+    u = V(a, b);
+    w = 1.5 + V(c) * V(c);
+    I(a, b) <+ u / w + r / (2.0 + u * u) + (u + w) / (w - 4.0 * r) / r;
+    I(a, c) <+ (3.0 + u) % w + (7.5 * w) % r + V(a) % (0.45 + 0.01 * V(b));
+    I(b, c) <+ ddt(u / w) + exp(u / w) / w;
+  end
+endmodule

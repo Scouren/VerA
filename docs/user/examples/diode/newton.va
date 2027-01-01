@@ -1,0 +1,22 @@
+// Newton's way to the solution of series_r.va at a bias of 5 V. $debug prints
+// at every iteration (LRM 9.4), $strobe at the solution only. At V(ai) = 0 the
+// junction carries nothing, so the first guess puts all 5 V on it. Above the
+// solution the tangent of the exponential meets zero one $vt = 25.9 mV lower,
+// so each iteration comes back by about that much.
+//! bias V(a) = 5, V(k) = 0
+//! solve
+//! print none
+`include "disciplines.vams"
+
+module newton(a, k);
+  inout a, k;
+  electrical a, k, ai;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real rs = 10 from (0:inf);
+  analog begin
+    I(a, ai) <+ V(a, ai) / rs;
+    I(ai, k) <+ is * (exp(V(ai, k) / $vt) - 1);
+    $debug("iteration %g: V(ai) = %.6f V", $simparam("iteration"), V(ai, k));
+    $strobe("solution: V(ai) = %.6f V, I = %.4e A", V(ai, k), I(a, ai));
+  end
+endmodule

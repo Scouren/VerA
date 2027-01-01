@@ -1,0 +1,6 @@
+$ vera --gpu=nvptx64 -o diode.ptx diode.va
+$ grep -E "^\.(target|visible)" diode.ptx
+.target sm_75
+.visible .entry diode_gpu_eval_nodes(
+.visible .entry diode_gpu_eval_nodes_resist(
+.visible .entry diode_gpu_setup(

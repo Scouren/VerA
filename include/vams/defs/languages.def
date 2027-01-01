@@ -1,0 +1,13 @@
+// The input languages the driver accepts (gcc-style: chosen by file extension or -x).
+// Verilog-AMS is the superset; Verilog (digital) and Verilog-A (analog) are its two
+// subsets. One front end serves all three: every keyword in tokens.def and every syntax
+// node in ast_nodes.def carries a mask saying which languages have it.
+//
+// LANGUAGE(EnumName, "-x name", "name in messages", "extensions", "`begin_keywords version strings")
+#ifndef LANGUAGE
+#define LANGUAGE(name, cli, display, exts, versions)
+#endif
+LANGUAGE(Verilog,    "verilog",     "Verilog",     ".v .vh", "1364-1995 1364-2001 1364-2001-noconfig 1364-2005")
+LANGUAGE(VerilogA,   "verilog-a",   "Verilog-A",   ".va",    "VAMS-2.4-analog")
+LANGUAGE(VerilogAMS, "verilog-ams", "Verilog-AMS", ".vams",  "VAMS-2.3 VAMS-2.4 VAMS-2023")
+#undef LANGUAGE

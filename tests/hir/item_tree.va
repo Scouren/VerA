@@ -1,0 +1,12 @@
+//@ dump: items
+// The item tree: what the unit declares, each with a position-independent id and a
+// signature hash. This is the invalidation firewall of incremental compilation.
+nature Charge; units = "C"; access = Q; endnature
+discipline electrostatic; potential Charge; enddiscipline
+module first(a, b);
+  inout a, b;
+  parameter real r = 1;
+  parameter integer n = 2;
+endmodule
+module second;
+endmodule

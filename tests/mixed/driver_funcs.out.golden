@@ -1,0 +1,7 @@
+t=0 receiver=0
+t=0 receiver=0
+t=1 count=1 receivers=2 type=16 strength=54
+t=35 state=1 next=0 delay=15 updates=2
+t=50 receiver=1
+t=50 receiver=1
+t=55 state=0 next=0 delay=-1 updates=3

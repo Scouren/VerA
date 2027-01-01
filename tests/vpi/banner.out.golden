@@ -1,0 +1,10 @@
+converged t=0
+converged t=0.00025
+t=0.00025 V(out)=0.25
+converged t=0.0005
+converged t=0.000375
+t=0.000375 V(out)=0.375
+converged t=0.0005
+converged t=0.0004375
+t=0.0004375 V(out)=0.4375
+banner: 13 checks, 0 failed

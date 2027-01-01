@@ -1,0 +1,233 @@
+//@ check: cases
+// Verilog-AMS LRM 2.4: compiler directives.
+// Every expected value follows from the rule or from the closed form, not from a run.
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`include "disciplines.vams"
+`include "constants.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= dflt_disc ok
+`timescale 1ns/1ps
+`default_discipline ddiscrete
+//! solve
+//! time 0,2n
+module m(p); inout p; electrical p; wire w; reg r; assign w=r; initial r=1; analog begin V(p)<+w?2:0; if($abstime>1n) `C("p",V(p),2,1e-9) end endmodule
+
+//= predefined ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; integer a,b; analog begin
+`undef __VAMS_ENABLE__
+`ifdef __VAMS_ENABLE__
+a=1;
+`endif
+`ifdef __VAMS_COMPACT_MODELING__
+b=1;
+`endif
+`C("a",a+b,2,0) end endmodule
+
+//= kw95 ok
+//! print none
+`begin_keywords "1364-1995"
+module x(a); input a; wire localparam; endmodule
+`end_keywords
+module m(p); inout p; electrical p; analog begin `C("a",1,1,0) end endmodule
+
+//= kwsin reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.3"
+module m(p); inout p; electrical p; real sin; endmodule
+`end_keywords
+
+//= kw1364sin ok
+//! print none
+`begin_keywords "1364-2005"
+module x(a); input a; wire sin; endmodule
+`end_keywords
+module m(p); inout p; electrical p; analog begin `C("a",1,1,0) end endmodule
+
+//= rej_kwin reject VA1100 -x verilog-a
+module m(p); inout p; electrical p;
+`begin_keywords "1364-2005"
+endmodule
+`end_keywords
+
+//= rej_kwbad reject VA0111 -x verilog-a
+`begin_keywords "1364-2020"
+module m(p); inout p; electrical p; endmodule
+`end_keywords
+
+
+//= macro_args2 ok -x verilog-a
+//! print none
+`define F(a,b) ((a)*(b))
+`define G `F(2,3)
+`define ML 1 + \
+  2
+module m(p); inout p; electrical p; analog begin `C("f",`F(1+1,3),6,0) `C("g",`G,6,0) `C("ml",`ML,3,0) end endmodule
+
+//= line ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; string s; integer l; analog begin
+`line 100 "foo.va" 0
+l=`__LINE__; s=`__FILE__;
+`C("l",l,100,0) `C("s",s=="foo.va",1,0) end endmodule
+
+//= trans_dflt_twice ok -x verilog-a
+`default_transition 1
+//! time @lin(0,5,50)
+module m(p); inout p; electrical p; real y; analog begin y=transition($abstime>0.95?1:0); if($abstime>1.45 && $abstime<1.55) `C("y",y,$abstime-1,1e-9) end endmodule
+
+//= ac_rc ok -x verilog-a
+//! analysis ac
+//! solve
+//! frequencies 1k
+//! acdyn (a,a) f=1k re=0 im=6.283185307179586e-3
+//! acstim (a,gnd) name=ac mag=2 phase=1
+module m(a); inout a; electrical a; analog begin I(a) <+ V(a)*1e-3 + ddt(1u*V(a)); I(a) <+ ac_stim("ac",2,1); `C("stat",analysis("static"),1,1) end endmodule
+
+//= ac_lap ok -x verilog-a
+//! analysis ac
+//! solve
+//! acdyn (b,a) f=1 re=-0.0246878 im=0.155173 tol=1e-3
+module m(a,b); inout a,b; electrical a,b; analog begin I(a)<+V(a); I(b) <+ V(b)-laplace_nd(V(a),'{1},'{1,1})+0*1; end endmodule
+
+//= ac_ddxcond ok -x verilog-a
+//! analysis ac
+//! solve
+//! bias V(a)=2
+//! acdyn (a,a) f=1 re=0 im=75.39822368615503
+module m(a); inout a; electrical a; analog begin I(a) <+ ddx(V(a)*V(a)*V(a),V(a))*ddt(V(a)); end endmodule
+
+//= noise_bias ok -x verilog-a
+//! bias V(p)=2
+//! noise thermal(p,gnd)#0 name=a white=8
+//! noise flicker(p,gnd)#1 name=b flicker=2 ef=1.5
+module m(p); inout p; electrical p; analog begin I(p) <+ white_noise(4*V(p),"a")+flicker_noise(V(p),1.5,"b"); `C("x",1,1,0) end endmodule
+
+//= noise_tab ok -x verilog-a
+//! noise table(p,gnd)#0 interp=linear points=1.0:4.0,3.0:8.0 psd=2.0:6.0,0.5:4.0,9.0:8.0
+module m(p); inout p; electrical p; analog begin I(p) <+ noise_table('{3,8,1,4}); `C("x",1,1,0) end endmodule
+
+//= ddx_jac ok -x verilog-a
+//! solve
+module m(p); inout p; electrical p,q; analog begin I(q) <+ V(q)-3; I(p) <+ ddx(V(p)*V(p)*V(p),V(p)) - 12*V(p) + V(p)*0 + 1 - V(q)*V(p)*0 + V(p)*0; I(p) <+ V(p)*V(p); `C("p",V(p)>-10,1,0) end endmodule
+
+//= ddx_memvar ok -x verilog-a
+//! bias V(p)=2
+module m(p); inout p; electrical p; real q; analog begin if (V(p)>1) q=V(p)*V(p); else q=0; `C("m",ddx(q,V(p)),4,1e-12) I(p) <+ ddx(q,V(p)); end endmodule
+
+//= spice_prims ok -x verilog-a
+//! solve
+//! time @lin(0,4,40)
+module m(p); inout p; electrical p,a,b,c,d; electrical g; ground g;
+vpulse #(.val0(1),.val1(3),.td(1),.rise(0.5),.fall(0.5),.width(1),.period(3)) v1(a,g);
+vsine #(.offset(1),.ampl(2),.freq(0.25)) v2(b,g);
+vpwl #(.nwave(6),.wave('{0,0,1,2,3,0})) v3(c,g); vcvs #(.gain(-2)) e1(d,g,a,g); resistor #(.r(2)) r1(a,g);
+analog begin if($abstime>1.05&&$abstime<1.45) `C("pr",V(a),1+4*($abstime-1),1e-9) if ($abstime>1.55&&$abstime<2.45) `C("pw",V(a),3,1e-9) if ($abstime>3.05&&$abstime<3.95) `C("p0",V(a),1,1e-9) if ($abstime>0) `C("s",V(b),1+2*cos(2*`M_PI*0.25*$abstime),1e-9) if($abstime>1&&$abstime<3) `C("pwl",V(c),2-($abstime-1),1e-9) `C("e",V(d),-2*V(a),1e-9) end endmodule
+
+//= spice_ac ok -x verilog-a
+//! analysis ac
+//! solve
+//! acstim (a,gnd) name=ac mag=2 phase=0.5
+module m(a); inout a; electrical a,g; ground g; isine #(.dc(1),.mag(2),.phase(0.5)) u(a,g); analog begin I(a) <+ V(a); `C("dc",V(a),-1,2) end endmodule
+
+//= spice_sub ok -x verilog-a
+//! solve
+//! spice .SUBCKT DIV in out PARAMS: RT=1k
+//! spice R1 in out {RT}
+//! spice R2 out 0 1K
+//! spice .ENDS
+module m(p); inout p; electrical p,o; Div #(.rt(3000)) u(p,o); analog begin V(p)<+4; `C("o",V(o),1,1e-9) end endmodule
+
+//= res_two ok
+`timescale 1ns/1ps
+//! solve
+module r1(a); inout a; electrical a; analog I(a)<+V(a); endmodule
+module m(p); inout p; electrical p; wire w; r1 u(w); r1 v(w); analog begin V(p)<+0; `C("w",V(u.a),0,1e-9) end endmodule
+
+//= kwbranch ok
+//! print none
+`begin_keywords "1364-2005"
+module x(a); input a; wire branch, from, slew, ground, inf; wire timer = branch; endmodule
+`end_keywords
+module m(p); inout p; electrical p; branch (p) b; analog begin V(b) <+ 1; `C("a",1,1,0) end endmodule
+
+//= kwnames ok
+// 10.6: in an IEEE 1364 set every word that only Verilog-AMS reserves is a name, also those of natures, disciplines and analog blocks ...
+//! print none
+`begin_keywords "1364-2005"
+module flow(analog, domain); input analog; output domain; assign domain = ~analog; endmodule
+module x(a); input a; integer discipline, nature, endnature, enddiscipline, abstol, access, units, idt_nature, ddt_nature, discrete, continuous;
+  reg potential; reg [3:0] analog; wire w; flow u(.analog(a), .domain(w));
+  task flow; input v; potential = v; endtask
+  initial begin : analog_ analog = 4'd3; analog[0] <= potential; discipline = analog + 1; if (a) analog = 0; flow(1'b1); end
+  always @(analog or w) case (analog) 1: units = access; default: abstol = analog ? units : domain_(analog); endcase
+  function domain_; input analog; domain_ = analog; endfunction
+endmodule
+module y; reg r; initial begin : analog r = 1; end endmodule
+`end_keywords
+module m(p); inout p; electrical p; analog begin `C("a",1,1,0) end endmodule
+
+//= kwlanguage ok -x verilog-a
+// ... and language where nothing else can be meant: a nature and a discipline, `analog`, generic access functions, attributes of a net
+//! print none
+//! solve
+`begin_keywords "1364-2005"
+nature Height; units = "m"; access = Height_; abstol = 1u; endnature
+discipline mech; potential Height; domain continuous; enddiscipline
+module m(p, h); inout p; output h; electrical p; mech h; real units, got;
+  analog function real twice; input x; real x; twice = 2 * x; endfunction
+  analog initial units = 1.5;
+  analog begin : body potential(p) <+ 2.0; Height_(h) <+ units; got = twice(potential(p)) + flow(p) * 0;
+    `C("got",got,4,0) `C("tol",h.potential.abstol,1u,0) `C("h",Height_(h),1.5,0) end
+endmodule
+`end_keywords
+
+//= kw_sinfn ok -x verilog-a
+//! print none
+`begin_keywords "1364-2005"
+module m(p); inout p; electrical p; real tan; analog begin tan=1; `C("s",sin(0.5)-sin(0.5)+tan,1,0) end endmodule
+`end_keywords
+
+//= kw23 ok -x verilog-a
+// 10.6 and Tables G.6, G.7: the words 2.4 and 2023 added are identifiers in the 2.3 set.
+//! solve
+//! print none
+`begin_keywords "VAMS-2.3"
+module m(p); inout p; electrical p; real absdelta, noise_table_log, return, break, continue; analog function real ln1p; input x; real x; ln1p = 7*x; endfunction
+analog begin V(p)<+0; absdelta = 1; noise_table_log = 2; return = 3; break = 4; continue = 5; `C("sum",absdelta+noise_table_log+return+break+continue,15,0) `C("own",ln1p(1),7,0) end endmodule
+`end_keywords
+
+//= kw24 ok -x verilog-a
+//! solve
+//! print none
+`begin_keywords "VAMS-2.4"
+module m(p); inout p; electrical p; real return, expm1; analog begin V(p)<+0; return = 3; expm1 = 4; `C("sum",return+expm1,7,0) end endmodule
+`end_keywords
+module n(p); inout p; electrical p; integer i; analog begin i = 0; while (1) begin i = i + 1; if (i == 3) break; end V(p) <+ i; `C("break",i,3,0) end endmodule
+
+//= kw_nested ok -x verilog-a
+//! solve
+//! print none
+`begin_keywords "VAMS-2023"
+`begin_keywords "VAMS-2.3"
+module a(p); inout p; electrical p; real absdelta; analog I(p)<+0; endmodule
+`end_keywords
+module m(p); inout p; electrical p; integer i; real net_resolution; analog begin V(p)<+0; net_resolution = 1; i = 0; while (1) begin i = i + 1; if (i == 3) break; end `C("i",i+net_resolution,4,0) end endmodule
+`end_keywords
+
+//= rej_kw24_absdelta reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.4"
+module m(p); inout p; electrical p; real absdelta; endmodule
+//= rej_kw23_netres reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.3"
+module m(p); inout p; electrical p, net_resolution; endmodule
+//= rej_kw24_sin reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2.4"
+module m(sin); inout sin; electrical sin; endmodule
+//= rej_kw2023_return reject VA0635 -x verilog-a
+`begin_keywords "VAMS-2023"
+module m(p); inout p; electrical p; real return; endmodule
+//= std24 ok -x verilog-a --std=VAMS-2.4
+//! solve
+//! print none
+module m(p); inout p; electrical p; real continue; analog begin V(p)<+0; continue = 1; `C("c",continue,1,0) end endmodule

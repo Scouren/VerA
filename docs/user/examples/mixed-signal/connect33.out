@@ -1,0 +1,5 @@
+$ vera --run connect33.vams
+t = 0  V(a) = 0
+t = 4e-09  V(a) = 0
+t = 5e-09  V(a) = 1.65
+t = 8e-09  V(a) = 1.65

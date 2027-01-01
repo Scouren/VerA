@@ -1,0 +1,5 @@
+//@ args: --stop-after=parse
+// The semantic error below is never reached: the pipeline stops after parsing.
+module m;
+  parameter real p = missing;
+endmodule

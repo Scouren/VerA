@@ -1,0 +1,7 @@
+Identifier `included_token`
+Semi `;`
+Identifier `g`
+Assign `=`
+RealLiteral `1e-12`  <- GMIN
+Semi `;`
+Eof

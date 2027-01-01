@@ -1,0 +1,10 @@
+// A thermal resistance that asks for a voltage. `a` and `b` are `thermal`
+// nets, whose access functions are Temp and Pwr, so V(a, b) is an error.
+`include "disciplines.vams"
+
+module wrong_access(a, b);
+  inout a, b;
+  thermal a, b;
+  parameter real rth = 50 from (0:inf);
+  analog Pwr(a, b) <+ V(a, b) / rth;
+endmodule

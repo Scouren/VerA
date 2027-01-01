@@ -1,0 +1,409 @@
+`include "disciplines.vams"
+`include "constants.vams"
+module mosx(d, g, s, b);
+  inout d, g, s, b;
+  electrical d, g, s, b, di, si;
+  parameter real w = 1u from (0:inf);
+  parameter real l = 100n from (0:inf);
+  parameter real vth0 = 0.4;
+  parameter real u0 = 0.04 from (0:inf);
+  parameter real tox = 2n from (0:inf);
+  parameter real rsd = 50 from (0:inf);
+  parameter real nfac = 1.3 from (1:inf);
+  parameter real lam = 0.05 from [0:inf);
+  parameter real cj = 1f from [0:inf);
+  parameter real theta = 0.2 from [0:inf);
+  parameter real gam = 0.3 from [0:inf);
+  parameter real phi = 0.8 from (0:inf);
+  parameter real k0 = 0.500;
+  parameter real k1 = 0.510;
+  parameter real k2 = 0.520;
+  parameter real k3 = 0.530;
+  parameter real k4 = 0.540;
+  parameter real k5 = 0.550;
+  parameter real k6 = 0.560;
+  parameter real k7 = 0.570;
+  parameter real k8 = 0.580;
+  parameter real k9 = 0.590;
+  parameter real k10 = 0.600;
+  parameter real k11 = 0.610;
+  parameter real k12 = 0.620;
+  parameter real k13 = 0.630;
+  parameter real k14 = 0.640;
+  parameter real k15 = 0.650;
+  parameter real k16 = 0.660;
+  parameter real k17 = 0.670;
+  parameter real k18 = 0.680;
+  parameter real k19 = 0.690;
+  parameter real k20 = 0.700;
+  parameter real k21 = 0.710;
+  parameter real k22 = 0.720;
+  parameter real k23 = 0.730;
+  parameter real k24 = 0.740;
+  parameter real k25 = 0.750;
+  parameter real k26 = 0.760;
+  parameter real k27 = 0.770;
+  parameter real k28 = 0.780;
+  parameter real k29 = 0.790;
+  parameter real k30 = 0.800;
+  parameter real k31 = 0.810;
+  parameter real k32 = 0.820;
+  parameter real k33 = 0.830;
+  parameter real k34 = 0.840;
+  parameter real k35 = 0.850;
+  parameter real k36 = 0.860;
+  parameter real k37 = 0.500;
+  parameter real k38 = 0.510;
+  parameter real k39 = 0.520;
+  parameter real k40 = 0.530;
+  parameter real k41 = 0.540;
+  parameter real k42 = 0.550;
+  parameter real k43 = 0.560;
+  parameter real k44 = 0.570;
+  parameter real k45 = 0.580;
+  parameter real k46 = 0.590;
+  parameter real k47 = 0.600;
+  parameter real k48 = 0.610;
+  parameter real k49 = 0.620;
+  parameter real k50 = 0.630;
+  parameter real k51 = 0.640;
+  parameter real k52 = 0.650;
+  parameter real k53 = 0.660;
+  parameter real k54 = 0.670;
+  parameter real k55 = 0.680;
+  parameter real k56 = 0.690;
+  parameter real k57 = 0.700;
+  parameter real k58 = 0.710;
+  parameter real k59 = 0.720;
+  real vgs, vds, vbs, vt, cox, beta, vth, vov, veff, vdsat, vdse, ids, qg, qd, qb, qs, t0, t1, t2, t3, acc, qacc;
+  analog begin
+    vt = $vt;
+    vgs = V(g, si);
+    vds = V(di, si);
+    vbs = V(b, si);
+    cox = 3.45e-11 / tox;
+    beta = u0 * cox * w / l;
+    t0 = sqrt(phi - 0.5 * (vbs - sqrt(vbs * vbs + 0.01)) + 1e-3);
+    vth = vth0 + gam * (t0 - sqrt(phi));
+    vov = vgs - vth;
+    veff = 2.0 * nfac * vt * ln(1.0 + exp(vov / (2.0 * nfac * vt)));
+    vdsat = veff / (1.0 + theta * veff);
+    vdse = vdsat - 0.5 * (vdsat - vds - 0.02 + sqrt((vdsat - vds - 0.02) * (vdsat - vds - 0.02) + 0.08 * vdsat));
+    ids = beta * (veff - 0.5 * vdse) * vdse * (1.0 + lam * vds) / (1.0 + theta * veff);
+    acc = 0.0;
+    qacc = 0.0;
+    t1 = k0 * tanh((vgs - vth) * 1.0) * exp(-vdse / (vt * 10.0));
+    t2 = pow(1.0 + veff * veff, 0.25) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k1 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k1;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k2 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.2) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k3 * tanh((vgs - vth) * 1.3) * exp(-vdse / (vt * 13.0));
+    t2 = pow(1.0 + veff * veff, 0.28) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k4 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k4;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k5 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.5) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k6 * tanh((vgs - vth) * 1.1) * exp(-vdse / (vt * 16.0));
+    t2 = pow(1.0 + veff * veff, 0.31) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k7 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k7;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k8 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.0) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k9 * tanh((vgs - vth) * 1.4) * exp(-vdse / (vt * 12.0));
+    t2 = pow(1.0 + veff * veff, 0.34) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k10 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k10;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k11 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.3) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k12 * tanh((vgs - vth) * 1.2) * exp(-vdse / (vt * 15.0));
+    t2 = pow(1.0 + veff * veff, 0.37) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k13 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k13;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k14 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.6) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k15 * tanh((vgs - vth) * 1.0) * exp(-vdse / (vt * 11.0));
+    t2 = pow(1.0 + veff * veff, 0.40) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k16 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k16;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k17 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.1) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k18 * tanh((vgs - vth) * 1.3) * exp(-vdse / (vt * 14.0));
+    t2 = pow(1.0 + veff * veff, 0.43) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k19 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k19;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k20 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.4) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k21 * tanh((vgs - vth) * 1.1) * exp(-vdse / (vt * 10.0));
+    t2 = pow(1.0 + veff * veff, 0.46) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k22 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k22;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k23 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.7) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k24 * tanh((vgs - vth) * 1.4) * exp(-vdse / (vt * 13.0));
+    t2 = pow(1.0 + veff * veff, 0.49) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k25 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k25;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k26 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.2) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k27 * tanh((vgs - vth) * 1.2) * exp(-vdse / (vt * 16.0));
+    t2 = pow(1.0 + veff * veff, 0.52) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k28 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k28;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k29 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.5) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k30 * tanh((vgs - vth) * 1.0) * exp(-vdse / (vt * 12.0));
+    t2 = pow(1.0 + veff * veff, 0.55) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k31 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k31;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k32 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.0) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k33 * tanh((vgs - vth) * 1.3) * exp(-vdse / (vt * 15.0));
+    t2 = pow(1.0 + veff * veff, 0.58) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k34 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k34;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k35 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.3) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k36 * tanh((vgs - vth) * 1.1) * exp(-vdse / (vt * 11.0));
+    t2 = pow(1.0 + veff * veff, 0.61) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k37 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k37;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k38 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.6) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k39 * tanh((vgs - vth) * 1.4) * exp(-vdse / (vt * 14.0));
+    t2 = pow(1.0 + veff * veff, 0.64) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k40 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k40;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k41 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.1) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k42 * tanh((vgs - vth) * 1.2) * exp(-vdse / (vt * 10.0));
+    t2 = pow(1.0 + veff * veff, 0.67) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k43 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k43;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k44 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.4) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k45 * tanh((vgs - vth) * 1.0) * exp(-vdse / (vt * 13.0));
+    t2 = pow(1.0 + veff * veff, 0.70) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k46 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k46;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k47 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.7) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k48 * tanh((vgs - vth) * 1.3) * exp(-vdse / (vt * 16.0));
+    t2 = pow(1.0 + veff * veff, 0.73) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k49 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k49;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k50 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.2) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k51 * tanh((vgs - vth) * 1.1) * exp(-vdse / (vt * 12.0));
+    t2 = pow(1.0 + veff * veff, 0.26) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k52 * vds * vds) / (1.0 + exp(-(vov - 0.35) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k52;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k53 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.5) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k54 * tanh((vgs - vth) * 1.4) * exp(-vdse / (vt * 15.0));
+    t2 = pow(1.0 + veff * veff, 0.29) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k55 * vds * vds) / (1.0 + exp(-(vov - 0.05) / vt));
+    if (vds > 0.1)
+      t2 = t1 * (vds - 0.1) * k55;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k56 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.0) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    t1 = k57 * tanh((vgs - vth) * 1.2) * exp(-vdse / (vt * 11.0));
+    t2 = pow(1.0 + veff * veff, 0.32) * ln(1.0 + t1 * t1);
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.0 * vds);
+    t1 = sqrt(1.0 + k58 * vds * vds) / (1.0 + exp(-(vov - 0.20) / vt));
+    if (vds > 0.4)
+      t2 = t1 * (vds - 0.4) * k58;
+    else
+      t2 = -t1 * 1e-3 * vds * vds;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.1 * vds);
+    t1 = k59 * (vbs * vbs + 0.1) / sqrt(phi + 0.5 * (sqrt(vbs * vbs + 1e-4) - vbs));
+    t2 = t1 * exp(-t0 * 3.0) + min(veff, 1.3) * 1e-2;
+    acc = acc + 1e-6 * t2;
+    qacc = qacc + 1e-18 * t2 * (vgs + 0.2 * vds);
+    ids = ids + acc;
+    qg = cox * w * l * (vgs - vth - 0.5 * vdse) + qacc;
+    qb = -cox * w * l * gam * t0;
+    qd = -0.4 * (qg + qb);
+    qs = -0.6 * (qg + qb);
+    I(di, si) <+ ids;
+    I(d, di) <+ V(d, di) / rsd;
+    I(s, si) <+ V(s, si) / rsd;
+    I(g, si) <+ ddt(qg);
+    I(di, si) <+ ddt(qd);
+    I(b, si) <+ ddt(qb);
+    I(b, di) <+ 1e-14 * (exp(V(b, di) / vt) - 1.0) + ddt(cj * V(b, di));
+    I(b, si) <+ 1e-14 * (exp(V(b, si) / vt) - 1.0) + ddt(cj * V(b, si));
+  end
+endmodule

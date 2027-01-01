@@ -1,0 +1,28 @@
+// The standard attributes of a declaration (LRM 2.9.2): `desc` and `units`.
+// `//! meta` asserts what the device publishes: the described parameters, then
+// the output variables, then the described nets, each in declaration order.
+// `gm` is an output variable because it says what it is; `i` is an ordinary
+// variable, and no simulator hears of it.
+//! bias V(d) = 1
+//! print none
+//! meta parameter r desc="sheet resistance" units="Ohm"
+//! meta parameter w desc="width" units="m"
+//! meta variable gm desc="conductance" units="S"
+//! meta net d desc="drain"
+`include "disciplines.vams"
+
+module describe(d, s);
+  (* desc = "drain" *) inout d;
+  inout s;
+  electrical d, s;
+  (* desc = "sheet resistance", units = "Ohm" *) parameter real r = 50 from (0:inf);
+  (* desc = "width", units = "m", type = "instance" *) parameter real w = 1u from (0:inf);
+  parameter real l = 1u from (0:inf);
+  (* desc = "conductance", units = "S" *) real gm;
+  real i;
+  analog begin
+    gm = w / (r * l);
+    i = gm * V(d, s);
+    I(d, s) <+ i;
+  end
+endmodule

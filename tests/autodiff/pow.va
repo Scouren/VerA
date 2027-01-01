@@ -1,0 +1,26 @@
+//@ check: numeric
+//@ revisions: mid zero_linear zero_square negative_base
+//@[mid] eval: a=0.5 b=0.3
+//@[zero_linear] eval: a=0 b=0.3 p=1
+//@[zero_square] eval: a=0 b=0.3 p=2
+//@[negative_base] eval: a=-0.7 b=0.3 p=3 n=2
+// The derivative of a power reuses the power: d/dx pow(x, y) = y * pow(x, y) / x, one
+// call to pow instead of two. That quotient is 0 / 0 at x == 0, where the slope is
+// taken from the exponent instead (1 for y == 1, 0 for y > 1); a negative base with an
+// integer exponent goes through the same formula. Every case is checked against finite
+// differences, with the exponent a parameter, a literal and a function of the bias.
+`include "disciplines.vams"
+module powers(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real p = 1.5;
+  parameter real n = 3.0;
+  parameter real k = 1.7;
+  real x;
+  analog begin
+    x = V(a);
+    I(a) <+ pow(x, p) + x ** n;
+    I(a, b) <+ pow(x, 2.0) + x ** 3.0 + pow(x * x + 1.0, 0.5 * p);
+    I(b) <+ pow(k, V(b)) + pow(1.0 + V(b) * V(b), V(a, b)) + 2.0 ** V(a);
+  end
+endmodule

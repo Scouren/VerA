@@ -1,0 +1,65 @@
+warning[VA0636]: no VPI application registered the analog system task `$strob`
+  --> tests/sema/system_tasks.va:15:5
+   |
+15 |     $strob("typo");                     //~ WARN VA0636
+   |     ^^^^^^ a user-defined system task (LRM 2.8.3): without an application the call does nothing
+   |
+   = help: did you mean `$strobe`?
+
+error[VA0601]: system task `$displayh` cannot be called from the analog context
+  --> tests/sema/system_tasks.va:16:5
+   |
+16 |     $displayh(k);                       //~ ERROR VA0601
+   |     ^^^^^^^^^ this task exists only in digital processes
+   |
+   = help: print the value with a `%h` conversion of `$display` instead
+
+error[VA0602]: conversion `%d` has no argument to display
+  --> tests/sema/system_tasks.va:17:14
+   |
+17 |     $display("%d %d", k);               //~ ERROR VA0602
+   |              ^^^^^^^ this format string has more conversions than arguments after it
+   |
+   = note: every conversion except `%m`, `%l` and `%%` displays one argument
+
+error[VA0603]: conversion `%s` displays a string, but its argument is a real
+  --> tests/sema/system_tasks.va:18:28
+   |
+18 |     $strobe("as text: %s", r);          //~ ERROR VA0603
+   |             ------------- is displayed by `%s` of this format string
+   |                            ^ this argument
+
+error[VA0603]: conversion `%c` displays an integer character code, but its argument is a string
+  --> tests/sema/system_tasks.va:19:28
+   |
+19 |     $strobe("as char: %c", "volt");     //~ ERROR VA0603
+   |             ------------- is displayed by `%c` of this format string
+   |                            ^^^^^^ this argument
+
+error[VA0603]: conversion `%e` displays a number, but its argument is a string
+  --> tests/sema/system_tasks.va:20:28
+   |
+20 |     $strobe("as expo: %e", "volt");     //~ ERROR VA0603
+   |             ------------- is displayed by `%e` of this format string
+   |                            ^^^^^^ this argument
+
+error[VA0604]: `%5%` is not a valid format specification: `%%` prints one `%` and takes no flag, width or precision
+  --> tests/sema/system_tasks.va:21:13
+   |
+21 |     $strobe("%5%");                     //~ ERROR VA0604
+   |             ^^^^^ in this format string
+
+error[VA0309]: `$finish` takes 0 to 1 argument(s), but 2 were given
+  --> tests/sema/system_tasks.va:22:5
+   |
+22 |     $finish(1, 2);                      //~ ERROR VA0309
+   |     ^^^^^^^^^^^^ wrong number of arguments
+
+error[VA0311]: net `p` cannot be used as a value
+  --> tests/sema/system_tasks.va:23:24
+   |
+23 |     $strobe("node %g", p);              //~ ERROR VA0311
+   |                        ^ a net has no value by itself
+   |
+   = help: write `V(p)` for its potential or `I(p)` for its flow
+

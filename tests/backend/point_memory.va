@@ -1,0 +1,26 @@
+//@ check: backend
+//@ revisions: above below
+//@[above] eval: p=0.9 n=0.1 q=0.3
+//@[below] eval: p=0.3 n=0.1 q=0.3
+// Variables that keep their value from one point to the next (they are read before the
+// evaluation has assigned them): each is a cell of the instance's memory with a working
+// copy per evaluation and an accepted copy, and its derivative travels with it, so a
+// current that depends on a held value has the right Jacobian in the evaluation that
+// stores it and none in the ones that only read it back.
+`include "disciplines.vams"
+module memory(p, n, q);
+  inout p, n, q;
+  electrical p, n, q;
+  parameter real g = 1m from (0:inf);
+  real peak, level;
+  integer count;
+  analog begin
+    if (V(p, n) > 0.5) begin
+      peak = V(p, n) * V(q);
+      count = count + 1;
+    end
+    level = 0.5 * level + V(q);
+    I(p, n) <+ g * peak + 1u * count;
+    I(q) <+ g * level * level + ddt(1p * peak);
+  end
+endmodule

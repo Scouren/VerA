@@ -1,0 +1,8 @@
+//@ args: --emit=osdi -o /dev/null
+// VA0911: the interfaces for circuit simulators give white and 1/f noise; the spectrum of a table is not in the device.
+`include "disciplines.vams"
+module noise_table_lost(a);
+  inout a;
+  electrical a;
+  analog I(a) <+ V(a) * 1m + white_noise(1e-20, "there") + noise_table('{1, 1e-20, 100, 3e-20}, "lost");
+endmodule

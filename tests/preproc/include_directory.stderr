@@ -1,0 +1,15 @@
+error[VA0105]: cannot find include file "."
+ --> tests/preproc/include_directory.vams:5:10
+  |
+5 | `include "."   //~ ERROR VA0105
+  |          ^^^ no such file
+  |
+  = note: tried: tests/preproc/., stdlib/.
+  = help: add the directory that contains it with `-I <dir>`
+
+error[VA0102]: expected the name of a file after `include`
+ --> tests/preproc/include_directory.vams:6:10
+  |
+6 | `include ""    //~ ERROR VA0102
+  |          ^^ this string is empty
+

@@ -1,0 +1,38 @@
+//@ check: filecheck
+//@ dump: llvm
+//@ args: --target-cpu=x86-64-v4 -w
+// What a batch does about memory (docs/backend.md, the audit): from 2 MiB of columns on, the
+// loop over the groups prefetches the lines the kernel reads and writes for the next group, for writing
+// where it writes; and a function on 64-byte vectors has its stack frame aligned.
+// A `$limit` needs an environment per instance: the batch entry calls the group function through the run-time library.
+`include "disciplines.vams"
+module mem(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real g = 1m;
+  real v;
+  analog begin
+    v = $limit(V(a, c), "pnjlim", $vt, 0.6);
+    I(a, c) <+ g * (exp(v / $vt) - 1.0) + ddt(1p * v);
+  end
+endmodule
+module plan(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real g = 1m;
+  analog I(a, c) <+ g * V(a, c) * V(a, c);
+endmodule
+// CHECK: define internal i32 @mem_eval_nodes_group(
+// CHECK: icmp ugt i64
+// CHECK: prefetch:
+// CHECK: call void @llvm.prefetch
+// CHECK: i32 0, i32 2, i32 1)
+// CHECK: call void @llvm.prefetch
+// CHECK: i32 1, i32 2, i32 1)
+// CHECK: fdiv <8 x double>
+// CHECK: define i32 @mem_eval_nodes_batch(
+// CHECK: call i32 @vams_dev_batch(
+// CHECK: define i32 @plan_eval_nodes_batch(
+// CHECK: prefetch:
+// CHECK: call void @llvm.prefetch
+// CHECK: "stackrealign"

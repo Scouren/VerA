@@ -1,3 +1,0 @@
-$ vera --run qsite.va
-qsite count got=1 want=1 ok=1
-qsite[0] got=p+ n- lte want=p+ n- lte ok=1

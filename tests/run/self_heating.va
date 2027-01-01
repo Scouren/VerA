@@ -1,0 +1,31 @@
+//@ args: --run
+// A device that heats itself: the solver moves its temperature at every iterate. An OSDI library keeps the values that
+// follow from the temperature alone with its set-up and reads them while the heat node is at 0 (SetupPlan::warm).
+//! time 0, 1n, 2n, 3n, 4n, 5n, 6n
+//! wave V(d) = 0, 0, 1.5, 1.5, 1.5, 0.5, 0
+//! bias V(s) = 0
+//! temp 250
+//! solve
+//! print none
+`include "disciplines.vams"
+module self_heating(d, s);
+  inout d, s;
+  electrical d, s, t;
+  parameter real tnom = 300.0;
+  parameter real rth = 2e4;
+  real tk, r, vt, is, mu, rs, vth, i;
+  analog begin
+    tk = $temperature + V(t);
+    r = tk / tnom;
+    vt = 8.617333262e-5 * tk;
+    is = 1e-14 * pow(r, 3.0) * exp((r - 1.0) * 1.12 / vt);
+    mu = pow(r, -1.5);
+    rs = 100.0 * pow(r, 0.8) * (1.0 + ln(r));
+    vth = 0.4 - 1e-3 * (tk - tnom) + 0.01 * sqrt(r);
+    i = 1e-3 * mu * V(d, s) / (1.0 + rs * 1e-3) + is * (limexp(V(d, s) / (4.0 * vt)) - 1.0) + 1e-4 * tanh(V(d, s) - vth);
+    I(d, s) <+ i;
+    I(t) <+ V(t) / rth - i * V(d, s);
+    I(t) <+ ddt(1e-13 * V(t));
+    $strobe("%.17g s: T = %.17g, I = %.17g", $abstime, tk, i);
+  end
+endmodule

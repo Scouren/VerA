@@ -1,0 +1,58 @@
+// HIR expression operations, and how each one lowers.
+//
+// HOP(Name, "mnemonic", Shape, AmirOp)
+//   Shape: Leaf | Unary (a) | Binary (a, b) | Special (hand-written lowering)
+//   AmirOp: the instruction a Unary/Binary op lowers to. None_ means "no direct lowering":
+//   the lowerer reports VA0902 unless it has a hand-written case. This column is why adding an arithmetic operator needs no
+//   code in src/lower/.
+#ifndef HOP
+#define HOP(name, mnemonic, shape, aop)
+#endif
+HOP(Error,     "error",     Leaf,    None_)
+HOP(Const,     "const",     Leaf,    None_)     // a = InternId of the value
+HOP(ParamRef,  "param",     Leaf,    None_)     // a = ParamId
+HOP(VarRef,    "var",       Leaf,    None_)     // a = VarId
+HOP(SignalRef, "signal",    Leaf,    None_)     // a = NetId of a digital net
+HOP(NetRef,    "net",       Leaf,    None_)     // a = NetId: a net named as an argument ($port_connected), not a value
+HOP(Potential, "potential", Leaf,    None_)     // a = positive NetId, b = negative NetId
+HOP(Flow,      "flow",      Leaf,    None_)     // a = positive NetId, b = negative NetId
+HOP(PortFlow,  "port-flow", Leaf,    None_)     // I(<p>): the flow into the module through port a (LRM 5.4.3)
+HOP(Neg,       "neg",       Unary,   Neg)
+HOP(LogNot,    "not",       Unary,   LogNot)
+HOP(BitNot,    "bitnot",    Unary,   BitNot)
+HOP(IntToReal, "itor",      Unary,   IntToReal)
+HOP(RealToInt, "rtoi",      Unary,   RealToInt)
+HOP(Add,       "add",       Binary,  Add)
+HOP(Sub,       "sub",       Binary,  Sub)
+HOP(Mul,       "mul",       Binary,  Mul)
+HOP(Div,       "div",       Binary,  Div)
+HOP(Mod,       "mod",       Binary,  Mod)
+HOP(Pow,       "pow",       Binary,  Pow)
+HOP(CmpLt,     "lt",        Binary,  CmpLt)
+HOP(CmpLe,     "le",        Binary,  CmpLe)
+HOP(CmpGt,     "gt",        Binary,  CmpGt)
+HOP(CmpGe,     "ge",        Binary,  CmpGe)
+HOP(CmpEq,     "eq",        Binary,  CmpEq)
+HOP(CmpNe,     "ne",        Binary,  CmpNe)
+HOP(LogAnd,    "and",       Binary,  LogAnd)
+HOP(LogOr,     "or",        Binary,  LogOr)
+HOP(BitAnd,    "bitand",    Binary,  BitAnd)
+HOP(BitOr,     "bitor",     Binary,  BitOr)
+HOP(BitXor,    "bitxor",    Binary,  BitXor)
+HOP(IntImm,    "int",       Leaf,    None_)     // a = the value (two's complement): an integer the compiler made, without a literal token
+HOP(VarIndex,  "index",     Special, None_)     // a = VarId of an array, b = index expression
+HOP(UserCall,  "user-call", Special, None_)     // a = index into HModule::functions, b = extra -> [n, args...]
+HOP(Select,    "select",    Special, None_)     // a = condition, b = extra -> (then, else)
+HOP(Call,      "call",      Special, None_)     // a = BuiltinId, b = extra -> [n, args...]
+// Type::Long (integers wider than 32 bits; lang-analog.md "For the back end"). Sema gives a
+// Long expression a width and a signedness (LongNorm records them); Add ... BitXor, Neg,
+// BitNot, LogNot and the comparisons of type Long take Long operands.
+HOP(Cvt,       "cvt",       Unary,   Cvt)     // a's value in this type: Integer <-> Long <-> Real
+HOP(Bitcast,   "bitcast",   Unary,   Bitcast)     // Real <-> Long, the same 64 bits ($realtobits, $bitstoreal)
+HOP(Shl,       "shl",       Binary,  Shl)     // Long << Long count
+HOP(Shr,       "lshr",      Binary,  LShr)     // Long >> Long count, zeros in
+HOP(AShr,      "ashr",      Binary,  AShr)     // Long >>> Long count, the sign in
+HOP(UDiv,      "udiv",      Binary,  UDiv)     // Long / Long, both unsigned
+HOP(UMod,      "umod",      Binary,  UMod)     // Long % Long, both unsigned
+HOP(LongNorm,  "norm",      Unary,   None_)     // a = Long operand, b = width | 0x10000 if signed: the low `width` bits, extended by the signedness (no-op from 64 bits on)
+#undef HOP

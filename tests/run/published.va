@@ -1,0 +1,31 @@
+//@ args: --run
+// analog3 M50: `//! abstol` (an unknown, ddt$k off the contribution spine) and `//! meta`
+// rows; array slices as values and targets; a part-select as filter coefficients.
+//! print none
+//! bias V(p) = 0.5
+//! abstol p = 1e-6
+//! abstol ddt$0 = 1e-3
+//! abstol ddt$1 = 1e-12
+//! meta parameter r desc="resistance" units="Ohm"
+//! meta variable o units="A"
+//! meta net p desc="the pin"
+`include "disciplines.vams"
+module m(p);
+  (* desc="the pin" *) inout p; electrical p;
+  (* desc="resistance", units="Ohm" *) parameter real r = 1k;
+  parameter real k[0:3] = '{2.0, 1.0, 0.0, 9.0};
+  (* units="A" *) real o;
+  real x, y, z;
+  integer a[0:1][0:2], row[0:2];
+  analog begin
+    x = ddt(V(p), 1e-3);
+    y = ddt(V(p), Current);
+    a[0] = '{1, 2, 3};
+    row = a[0];
+    a[1] = row;
+    z = laplace_nd(V(p), k[0:0], k[1:2]);
+    o = V(p) / r;
+    $strobe("%d %d %d %g", a[1][0], a[1][2], row[1], z);
+    I(p) <+ o + ddt(V(p)) + x + y;
+  end
+endmodule

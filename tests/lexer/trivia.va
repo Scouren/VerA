@@ -1,0 +1,4 @@
+//@ dump: tokens
+// Comments are not tokens.
+a /* one */ b // two
+c

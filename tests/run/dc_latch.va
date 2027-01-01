@@ -1,0 +1,16 @@
+//@ args: --run
+// Two states and one between them: Newton's method runs in a circle from 0. With conductances to ground that go to 0
+// (gmin stepping) a = 0, b = 1, which satisfies both equations.
+//! solve
+//! print none
+`include "disciplines.vams"
+module dc_latch();
+  electrical a, b;
+  ground g;
+  electrical g;
+  analog begin
+    I(a, g) <+ 1e-3 * (V(a, g) - 0.5 + 0.5 * tanh(200 * (V(b, g) - 0.4)));
+    I(b, g) <+ 1e-3 * (V(b, g) - 0.5 + 0.5 * tanh(200 * (V(a, g) - 0.6)));
+    $strobe("V(a)=%.3f V(b)=%.3f", abs(V(a)), V(b));
+  end
+endmodule

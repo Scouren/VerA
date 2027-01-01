@@ -1,0 +1,6 @@
+KwModule `module`
+Identifier `analog`
+Identifier `branch`
+Identifier `from`
+KwAlways `always`
+Eof

@@ -1,0 +1,5 @@
+$ vera --run --param r=-500 negres.va
+r = -500: I(p,n) = -0.002 A
+$ vera --run --param r=0 negres.va
+error[VA0403]: value 0 of parameter `r` is outside its declared range exclude 0
+(exit 1)

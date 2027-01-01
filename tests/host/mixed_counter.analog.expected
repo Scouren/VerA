@@ -1,0 +1,7 @@
+eval
+status 0
+  RES out 0.05  CHG 0
+  RES clk 0  CHG 0
+  RES rst 0  CHG 0
+  RES q 0  CHG 0
+  J (out, out) G 0.02

@@ -1,0 +1,8 @@
+error[VA0111]: unknown keyword set "1364-2005" in `begin_keywords`
+ --> tests/run/digital_std_keyword_sets.v:5:17
+  |
+5 | `begin_keywords "1364-2005" //~ ERROR VA0111
+  |                 ^^^^^^^^^^^ unsupported keyword set: newer than --std=1364-2001
+  |
+  = help: a tool for IEEE 1364-2001 has no later keyword sets (IEEE 1364-2005 19.11)
+

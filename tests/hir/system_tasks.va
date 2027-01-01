@@ -1,0 +1,17 @@
+//@ stage: sema
+//@ dump: hir
+// A task enable is one HIR statement: the task of defs/systasks.def and its arguments.
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  real x;
+  analog begin
+    x = V(p, n);
+    $strobe("x=%g ok=%d", x, x > 0.5);
+    $finish;
+    I(p, n) <+ x;
+  end
+endmodule
+// CHECK: $strobe("x=%g ok=%d", var(x), gt(var(x), 0.5))
+// CHECK: $finish()

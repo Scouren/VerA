@@ -1,0 +1,16 @@
+error[VA0302]: cannot find name `scale` in this scope
+ --> tests/sema/macro_backtrace.va:5:26
+  |
+5 | `define SCALED(x) ((x) * scale)       //~ ERROR VA0302
+  |                          ^^^^^ not declared
+note: in expansion of macro `SCALED`
+ --> tests/sema/macro_backtrace.va:6:21
+  |
+6 | `define CURRENT(v) (`SCALED(v) / 2)
+  |                     ^^^^^^^^^^ expanded here
+note: in expansion of macro `CURRENT`
+  --> tests/sema/macro_backtrace.va:10:21
+   |
+10 |   analog I(a, b) <+ `CURRENT(V(a, b));
+   |                     ^^^^^^^^^^^^^^^^^ expanded here
+

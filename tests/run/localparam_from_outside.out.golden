@@ -1,0 +1,3 @@
+=== localparam_from_outside ===
+--- diagnostics ---
+vera: --run: `q` of module `localparam_from_outside` is a localparam: nothing outside gives it a value (LRM 3.4.5)

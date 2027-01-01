@@ -1,0 +1,16 @@
+$ vera --run describe.va
+meta count got=4 want=4 ok=1
+meta[0] got=parameter r desc="sheet resistance" units="Ohm" want=parameter r desc="sheet resistance" units="Ohm" ok=1
+meta[1] got=parameter w desc="width" units="m" want=parameter w desc="width" units="m" ok=1
+meta[2] got=variable gm desc="conductance" units="S" want=variable gm desc="conductance" units="S" ok=1
+meta[3] got=net d desc="drain" want=net d desc="drain" ok=1
+$ vera --emit=osdi describe.va && vera-osdi-host describe.osdi --describe | grep -A8 parameters:
+  parameters: 7, of which instance parameters: 4; op-vars: 1
+    0 r  real  instance  sheet resistance
+    1 w  real  instance  width
+    2 l  real  instance
+    3 $mfactor  real  instance  multiplicity
+    4 r  real  model  sheet resistance
+    5 w  real  model  width
+    6 l  real  model
+    7 gm  real  opvar  conductance

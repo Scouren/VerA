@@ -1,0 +1,8 @@
+warning[VA0315]: variable `leftover` is never read
+ --> tests/sema/unused.va:7:8
+  |
+7 |   real leftover;                      //[default]~ WARN VA0315
+  |        ^^^^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+

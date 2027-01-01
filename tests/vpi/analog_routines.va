@@ -1,0 +1,24 @@
+//@ check: vpi
+//@ run: analog_routines.c
+//@ args: -w --vpi-testbench={here}/analog_routines.c
+// The analog routines of Verilog-AMS clause 12 in a transient and an ac analysis (analog_routines.c).
+`include "disciplines.vams"
+module routines;
+  electrical in, out, k, r, s, gnd;
+  ground gnd;
+  branch (in, out) res;
+  branch (out, gnd) cap;
+  integer ticks;
+  string msg;
+  analog begin
+    V(in, gnd) <+ 1 + ac_stim("ac", 1);
+    I(res) <+ V(res) / 1k;
+    I(cap) <+ ddt(1u * V(cap));
+    I(in, k) <+ 1m * V(in, k);
+    I(k, gnd) <+ $square(V(k, gnd), 1m);        // d/dV = 2 g V, which the application gives
+    V(r, gnd) <+ 1k * $abstime;
+    $hello(msg, V(in, gnd));                    // puts "hello" on its first argument
+    V(s, gnd) <+ $length("analog", 2) + $twice(3) + (msg == "hello" ? 1 : 0);
+    @(timer(0, 1m)) ticks = ticks + 1;
+  end
+endmodule

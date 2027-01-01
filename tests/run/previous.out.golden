@@ -1,0 +1,23 @@
+=== previous ===
+--- point 0 ---
+  x[a] = 1.000000e0
+v=1 prev=0 square before=-1 twice=0 sum=0 card=4
+  res[a] = 0.000000e0
+--- point 1 ---
+  x[a] = 3.000000e0
+  t = 1.000000e0  dt = 1.000000e0
+v=3 prev=1 square before=1 twice=1 sum=0 card=4
+  res[a] = 1.500000e0
+    d res[a]/d x[a] = 5.000000e-1
+--- point 2 ---
+  x[a] = 4.000000e0
+  t = 2.000000e0  dt = 1.000000e0
+v=4 prev=3 square before=9 twice=9 sum=7 card=4
+  res[a] = 1.800000e1
+    d res[a]/d x[a] = 4.500000e0
+--- point 3 ---
+  x[a] = 8.000000e0
+  t = 3.000000e0  dt = 1.000000e0
+v=8 prev=4 square before=16 twice=16 sum=12 card=4
+  res[a] = 6.400000e1
+    d res[a]/d x[a] = 8.000000e0

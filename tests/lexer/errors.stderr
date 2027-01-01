@@ -1,0 +1,98 @@
+error[VA0001]: invalid character `'` in source text
+ --> tests/lexer/errors.va:4:9
+  |
+4 |   x = 3 ' 4;          //~ ERROR VA0001
+  |         ^ not valid here
+
+error[VA0004]: malformed number literal `12ohm`
+ --> tests/lexer/errors.va:5:7
+  |
+5 |   r = 12ohm;          //~ ERROR VA0004
+  |       ^^^^^ not a valid number
+  |
+  = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0002]: unterminated string literal
+ --> tests/lexer/errors.va:6:7
+  |
+6 |   s = "never closed;  //~ ERROR VA0002
+  |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this string is never closed
+  |
+  = help: add a closing `"` before the end of the line
+
+error[VA0004]: malformed number literal `1e`
+ --> tests/lexer/errors.va:7:7
+  |
+7 |   t = 1e;             //~ ERROR VA0004
+  |       ^^ not a valid number
+  |
+  = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0004]: malformed number literal `.12`
+ --> tests/lexer/errors.va:9:7
+  |
+9 |   u = .12;          //~ ERROR VA0004
+  |       ^^^ no digit before the decimal point
+  |
+  = help: write `0.12`
+
+error[VA0004]: malformed number literal `9.`
+  --> tests/lexer/errors.va:10:7
+   |
+10 |   u = 9.;           //~ ERROR VA0004
+   |       ^^ a decimal point needs a digit on each side
+   |
+   = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0004]: malformed number literal `4.E3`
+  --> tests/lexer/errors.va:11:7
+   |
+11 |   u = 4.E3;         //~ ERROR VA0004
+   |       ^^^^ a decimal point needs a digit on each side
+   |
+   = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0004]: malformed number literal `.2e-7`
+  --> tests/lexer/errors.va:12:7
+   |
+12 |   u = .2e-7;        //~ ERROR VA0004
+   |       ^^^^^ no digit before the decimal point
+   |
+   = help: write `0.2e-7`
+
+error[VA0004]: malformed number literal `.1p`
+  --> tests/lexer/errors.va:13:7
+   |
+13 |   u = .1p;          //~ ERROR VA0004
+   |       ^^^ no digit before the decimal point
+   |
+   = help: write `0.1p`
+
+error[VA0004]: malformed number literal `34.M`
+  --> tests/lexer/errors.va:14:7
+   |
+14 |   u = 34.M;         //~ ERROR VA0004
+   |       ^^^^ a decimal point needs a digit on each side
+   |
+   = help: a number is digits, an optional fraction and exponent, and an optional scale factor (T G M K k m u n p f a), e.g. `4.7k` or `1e-12`
+
+error[VA0004]: malformed number literal `'dz1`
+  --> tests/lexer/errors.va:15:9
+   |
+15 |   v = 12'dz1;         //~ ERROR VA0004
+   |         ^^^^ a decimal number is digits, or one x or z digit
+
+error[VA0004]: malformed number literal `'b0012`
+  --> tests/lexer/errors.va:16:8
+   |
+16 |   w = 4'b0012;        //~ ERROR VA0004
+   |        ^^^^^^ a digit that the base does not have
+
+error[VA0003]: unterminated block comment
+  --> tests/lexer/errors.va:19:1
+   |
+19 | /* this comment runs to the end of the file  //~ ERROR VA0003
+   | ^^ comment starts here and runs to the end of the file
+   |
+   = help: close it with `*/`
+

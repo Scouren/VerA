@@ -1,0 +1,6 @@
+//@ args: --run
+//@ exit: 1
+// LRM 3.4.2: the default that is outside the range is the value of this run: an error, where a check of the model only warns.
+//! solve
+`include "disciplines.vams"
+module default_outside_range(p); inout p; electrical p; parameter real r = 0 exclude 0; analog V(p) <+ r; endmodule

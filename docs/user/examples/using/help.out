@@ -1,0 +1,142 @@
+$ vera --help
+vera - a compiler for Verilog, Verilog-A and Verilog-AMS
+
+usage: vera [options] file...
+
+language (one driver, three languages; default from the file extension):
+  -x <language>, --language=<language>   verilog (.v), verilog-a (.va) or verilog-ams (.vams)
+                         the aliases vlogc and vac default to verilog / verilog-a
+  -I <dir>               add an include directory
+  -D <name>[=<value>]    define a macro
+  --top=<module>         elaborate from this module (Verilog: [<library>.]<cell>[:config])
+
+pipeline:
+  --stop-after=<stage>   lex | pp | parse | hier | items | sema | elab | lower | opt | emit
+  --dump=<what>          print an intermediate form and stop after its stage:
+                           tokens    raw tokens of the input file
+                           pp        token stream after preprocessing, with macro provenance
+                           ast       syntax tree
+                           flat      an analog hierarchy flattened into one module per top-level instance, as source text
+                           items     item tree: declarations with stable ids and signature hashes
+                           hir       typed HIR
+                           consts    evaluated parameter values
+                           kernel    what the kernels are made of: AMIR, the batch, the node form with binding times
+                           llvm      LLVM IR as emitted, before LLVM's passes
+                           llvm-opt  LLVM IR after LLVM's optimisation pipeline
+                           elab      instance hierarchy with parameter values
+                           amir      analog IR after the pass pipeline
+  --passes=<a,b,..>      run exactly these AMIR passes (none = no passes): fold-branches simplify autodiff if-convert dce
+  --dump-after=<pass>    print the AMIR right after a pass
+  --verify-each          verify the IR after every stage and pass
+  --eval=<n=v,...>       evaluate the analog model at net potentials / parameter values
+  --run                  run the testbench in the source's `//!` lines on the reference
+                         interpreter and print its transcript (docs/analog.md)
+                         a Verilog design (.v) is elaborated and simulated on the digital
+                         reference simulator instead (docs/digital.md)
+                         a source with `//!` lines is a testbench: --run solves its points and checks
+                         its assertions; --emit=exe builds the same testbench into the executable
+  --param <name>=<v>     with --run: override a parameter of the top module (a plain number);
+                         with --emit: its default, and the structure that depends on it
+  --tolerance=<operands> with --run: control the time step by the error, as `//! tolerance <operands>`
+                         (reltol= trtol= chgtol= maxstep= minstep= method=trap|gear|euler text=all|grid)
+  +<name>[=<value>]      with --run of a Verilog design: a plusarg for $test$plusargs / $value$plusargs
+  --delay-mode=<mode>    of a Verilog design: path, distributed, unit or zero, in place of its `delay_mode_* directives
+                         (IEEE 1364-2005 Annex D); zero drops the delays, paths and timing checks of a cell library
+  --event-budget=<n>     with --run or --emit=exe of a Verilog design: a time step that runs more statements than this ends
+                         the run (VA1202; default 50000000)
+  --negative-timing      with --run of a Verilog design: negative $setuphold / $recrem limits (IEEE 1364-2005 15.5.4)
+  --protect-keys=<file>  keys for protected envelopes (IEEE 1364-2005 clause 28): JSON
+                         {"keys":[{owner,name,key_hex}],"profile":{iv_hex}} or lines
+                         `key <owner> <name> <hex>` / `iv <hex>`; repeatable
+  --protect-key=[<owner>:]<name>=<hex>   one key (des-cbc: 8 bytes; 3des-cbc: 16 or 24)
+  --protect-iv=<hex>     the CBC IV (default: the first ciphertext block)
+  --license-library=<lib.so>  a library the decrypt_license and runtime_license pragmas may name (28.4.28; repeatable)
+  --libmap=<file>        the library map of a Verilog design (IEEE 1364-2005 13.2)
+  -L <library>, --liblist=<library>   search this library next when no configuration binds (13.7.1; repeatable)
+  -v <file>, -y <dir>    a library file of a Verilog design; a directory with a file `<module>.v` a module
+                         (+libext+.v+.vg: these extensions). Only what the sources do not define comes from there
+  --std=<standard>       1364-1995, 1364-2001, 1364-2005, VAMS-2.3, VAMS-2.4 or VAMS-2023 (default): the default keyword set
+                         (IEEE 1364-2005 19.11) and the rules a design is checked against
+  --vpi=<lib.so>         with --run or --emit=exe: load a VPI application (vlog_startup_routines; repeatable). The
+                         compiler loads it for its system tasks; the program loads it again, or its own --vpi=<lib.so>
+  --vpi-access=full      with --emit=exe: a program that takes --vpi=<lib.so>, compiled without an application
+  --vpi-systf=<file>     with --emit=exe: instead of loading an application, its tasks and functions, one a line:
+                         `$name task|int|real|time` or `$name sized|sizedsigned <width>`
+  --vpi-testbench=<file> with --run of an analog design: take the testbench (` *! ` lines) from this
+                         file, a VPI application's source, instead of the design's `//!` lines
+  -j <n>                 worker threads, 0 to 1024 (0 = one per core; default 1)
+  --watch                recompile incrementally whenever an input changes
+  --simd=<set>           SIMD kernels the compiler itself runs on: scalar | sse2 | avx2 | avx512
+                         (default: the best this CPU has)
+
+output (machine code through LLVM; without --emit the input is only checked):
+  --emit=<kind>          exe     an executable that evaluates the top module; a source with `//!`
+                                 lines: the executable runs that testbench (as --run does)
+                         lib     a static library, lib<name>.a
+                         shared  a shared library, lib<name>.so
+                         osdi    an OSDI library for ngspice and VACASK, <name>.osdi
+                         rtlil   a netlist for Yosys (RTLIL text) of a digital design, on standard output
+                                 (or the file -o names)
+                         core    a device for a circuit simulator, as LLVM IR text (docs/core.md), on standard
+                                 output (or the file -o names)
+  --name=<name>          --emit=core: the model's name in the symbols (default: the module's)
+  --shape=<file>         --emit=core: not the device but a straight-line kernel of it, for the cards of this file;
+                         with --gpu=nvptx64 or --gpu=amdgcn the kernel's image for a graphics card
+  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their own
+  -o <file>              output file
+  --depfile=<file>       also a rule of make: the output and every file it was made of
+  -O0 .. -O3             LLVM optimisation level (default -O2)
+  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name
+  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)
+  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time
+  --fast-math            let LLVM reorder and contract floating-point operations, and divide by
+                         set-up-time values through cached reciprocals (last-bit differences)
+  --no-order             a compact model's kernel in the order LLVM leaves it, not in vera's own (same results, slower)
+  --no-vector-math       call math functions once per lane in vector code (same results)
+  --point-kernel         also generate eval_point (one evaluation as the reference interpreter defines it:
+                         branch flows, memory variables, loops) for modules that have the other kernels
+  --small-signal         also generate eval_small_signal (an ac analysis with every operator's frequency
+                         response; vams_contract.small_signal); automatic for a testbench with an ac analysis
+  --skip-systasks        compile the numbers of a module and leave its system tasks out (for tests)
+  --domain-errors        --emit=shared|lib: the models report a function outside its domain and `x % 0`
+                         to a host that asks (VAMS_HOST_DOMAIN_ERRORS), at some cost in speed
+  --testbench-device     --emit=shared|lib|osdi as the source's `//!` testbench sees its modules (structural
+                         `//! param` values; modules without contributions too): for `./model --device=...`
+  --osdi-version=<v>     0.4 (default: ngspice 44 and later, VACASK), 0.3 (ngspice 43, SPICE OPUS) or 0.5
+  --osdi-absdelay=<m>    history (default: exact in time, its input undelayed in ac) | pade[:<n>] (a rational
+                         filter of order n, 1 to 10, default 4, in every analysis) for a delay the card decides
+  --osdi-calc=<mode>     what an OSDI eval computes: flags (default; the resistive part only when the
+                         simulator asks for nothing reactive) | all (everything, whatever it asks for)
+  --codegen-units=<n>    at most n codegen units (default: by the size of the models, never by -j)
+  --lto=<mode>           inline the run-time library into the models at link time (needs lld and a vera
+                         built with clang): auto (default; the modules that call it, at -O2 and above) | all | off
+  --linker=<cc>, --ar=<ar>, --runtime-dir=<dir>
+
+GPU kernels (docs/gpu/README.md):
+  --gpu=<target>[:<processor>],...   the node form as kernels for nvptx64 (PTX text; default sm_75) or amdgcn (a
+                         code object; default gfx906). With --emit=shared|lib: images inside the library, and a
+                         warning (-Wno-gpu) for a module that cannot have one. Alone: the image is the output (-o)
+
+object cache (what LLVM and the linker made of an input is kept and reused; docs/backend.md):
+  --cache-dir=<dir>      where (default: $VERA_CACHE_DIR, else $XDG_CACHE_HOME/vera or ~/.cache/vera)
+  --no-cache             neither read nor write it
+  --cache-size=<MiB>     its size limit (default 1024); entries unused for two weeks go too
+  --cache-stats          hits and misses of this run, and what the directory holds
+  --cache-verify         compile everything again and compare with the cache; a difference is an error
+
+diagnostics:
+  --error-format=<f>     human | json | short
+  --color=<when>         auto | always | never
+  -Werror, -Werror=<g>   treat all warnings / one warning group as errors
+  --strict-lrm           errors for what the standard forbids and vera accepts with a warning: the groups
+                         contribution-net, port-range, portability and lrm (a -W<g> after it undoes it for one)
+  -Wno-<g>, -w           disable a warning group / all warnings
+  -W<g>, -Wextra         one / all of the warnings the standards only suggest, off by default: keyword-region,
+                         undef, predefined-macro, input-contribution, primitive-shadow, truncation
+  --error-limit=<n>      stop storing errors after n (default 500)
+  --explain <code>       print the long explanation of a diagnostic, e.g. VA0201
+
+information:
+  --time                 time per stage of an analog or mixed-signal input, and of --emit=rtlil
+  --stats                sizes of the internal tables of an analog or mixed-signal input
+  --help, -h, --version

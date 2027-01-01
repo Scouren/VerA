@@ -1,0 +1,31 @@
+//@ stage: sema
+// Analog event control (LRM 5.10) and the built-ins that take a name or an access
+// function as an argument.
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k;
+  real x, g;
+  analog begin
+    @(initial_step) x = 1;
+    @(initial_step("dc", "tran") or cross(V(p, n) - 1.0, +1) or timer(1n)) x = 2;
+    x = cross(V(p, n), +1);                       //~ ERROR VA0610
+    @(V(p, n) > 1.0) x = 3;                       //~ ERROR VA0611
+    @(initial_step) begin
+      @(final_step) x = 4;                        //~ ERROR VA0612
+    end
+    if (V(p, n) > 0.5)
+      @(cross(V(p, n), +1)) x = 5;                //~ ERROR VA0613
+    if (r > 1.0)
+      @(cross(V(p, n), +1)) x = 6;
+    g = ddx(x, V(p));
+    g = ddx(x, x);                                //~ ERROR VA0621
+    if ($param_given(r) && $port_connected(p)) x = 7;
+    if ($param_given(x)) x = 8;                   //~ ERROR VA0620
+    if ($port_connected(r)) x = 9;                //~ ERROR VA0620
+    x = analysis(1.0);                            //~ ERROR VA0308
+    x = $limexp(1.0);                             //~ ERROR VA0316
+    I(p, n) <+ x * g + V(p, n) / r;
+  end
+endmodule

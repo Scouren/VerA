@@ -1,0 +1,17 @@
+//@ args: --run -Wno-portability
+//! bias V(p) = 0.5
+// `default_discipline (Verilog-AMS 10.2): nets declared without a discipline take the
+// default in force where they are declared (here the undeclared ports, unqualified
+// default; a `wire`-qualified one applies to `wire` nets); the bare directive clears every
+// default, for what follows it only.
+`include "disciplines.vams"
+`default_discipline voltage wire
+`default_discipline electrical
+module default_discipline(p, n);
+  inout p, n;
+  analog begin
+    $strobe("V(p,n)=%g abstol=%g", V(p, n), p.potential.abstol);
+    I(p, n) <+ V(p, n);
+  end
+endmodule
+`default_discipline

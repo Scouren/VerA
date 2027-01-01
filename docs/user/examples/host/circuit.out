@@ -1,0 +1,2 @@
+$ vera --run circuit.va
+V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA

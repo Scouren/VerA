@@ -1,0 +1,22 @@
+eval
+status 0
+  RES a 0  CHG 0
+  RES c -0.00567029468  CHG -7e-13
+  RES ai 0.00567029468  CHG 7e-13
+  RES I(a,ai) 0  CHG 0
+  J (a, I(a,ai)) G 1
+  J (c, c) G 0.219227178 C 1e-12
+  J (c, ai) G -0.219227178 C -1e-12
+  J (ai, c) G -0.219227178 C -1e-12
+  J (ai, ai) G 0.219227178 C 1e-12
+  J (ai, I(a,ai)) G -1
+  J (I(a,ai), a) G 1
+  J (I(a,ai), ai) G -1
+  J (I(a,ai), I(a,ai)) G 0
+collapse ai into a
+collapse I(a,ai) into gnd
+noise "shot" at 1000 Hz: 1.81696253e-21
+noise "flicker" at 1000 Hz: 5.67029468e-26
+noise "shot" at 0 Hz: 1.81696253e-21
+noise "flicker" at 0 Hz: 0
+ac "ac" (a, c): magnitude 1 phase 0.5

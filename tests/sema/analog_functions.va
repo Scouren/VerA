@@ -1,0 +1,55 @@
+//@ stage: sema
+// Analog functions (LRM 4.7), arrays, block-local declarations and case statements.
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real gain = 2.0;
+  real state, tbl[0:2], y;          //~ WARN VA0315
+  integer k;
+  analog function real scale;
+    input x;
+    real x;
+    scale = gain * x;
+  endfunction
+  analog function real bad;
+    input x;
+    real x;
+    begin
+      bad = state * x;                //~ ERROR VA0614
+      bad = V(p, n);                  //~ ERROR VA0614
+      bad = ddt(x);                   //~ ERROR VA0614
+      bad = bad(x);                   //~ ERROR VA0638
+      @(initial_step) bad = 1.0;      //~ ERROR VA0614
+    end
+  endfunction
+  analog function real out2;
+    input a;
+    output b;
+    real a, b;
+    begin
+      b = a;
+      out2 = a;
+    end
+  endfunction
+  analog begin
+    begin : blk
+      real inner;
+      real inner;                     //~ ERROR VA0301
+                                      //~^ WARN VA0315
+      inner = 1.0;
+      y = inner;
+    end
+    y = inner;                        //~ ERROR VA0302
+    y = scale(V(p, n)) + scale(1.0, 2.0);   //~ ERROR VA0309
+    y = out2(1.0, y) + out2(1.0, 2.0);      //~ ERROR VA0307
+    y = tbl[k] + tbl;                 //~ ERROR VA0311
+    y = scale;                        //~ ERROR VA0311
+    case (k)
+      0: y = 1.0;
+      default: y = 2.0;
+      default: y = 3.0;               //~ ERROR VA0615
+    endcase
+    I(p, n) <+ y;
+  end
+endmodule

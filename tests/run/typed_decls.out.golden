@@ -1,0 +1,6 @@
+=== typed_decls ===
+--- point 0 ---
+  x[p] = 5.000000e-1
+V=0.5 value=1.25 ticks=3 delay=0 s=2
+  res[p] = 5.000000e-1
+    d res[p]/d x[p] = 1.000000e0

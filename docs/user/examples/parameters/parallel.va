@@ -1,0 +1,13 @@
+// A parent that sets a string parameter of the module in params.va, as a
+// simulator's card would. Two stages of 1k in parallel are 500 Ohm, so 1 V
+// draws 2 mA. (`//!` lines are read from this file only, not from the
+// included one, so r has its default here.)
+//! bias V(p) = 1
+//! print none
+`include "params.va"
+
+module parallel(p, n);
+  inout p, n;
+  electrical p, n;
+  params #(.topology("parallel")) u(p, n);
+endmodule

@@ -1,0 +1,23 @@
+//@ args: --run
+// Step control keeps to $bound_step (LRM 9.17.2) and to maxstep=, and lands on every declared time.
+//! solve
+//! print none
+//! tolerance maxstep=0.3u
+//! time 0, 1u, 2.2u
+`include "disciplines.vams"
+module tol_bound_step();
+  electrical a;
+  ground g;
+  electrical g;
+  real before, longest, free;
+  integer declared;
+  analog begin
+    if ($abstime < 1u) $bound_step(0.05u);
+    V(a, g) <+ sin(1e6 * $abstime);
+    if ($abstime <= 1.0000001u) longest = max(longest, $abstime - before);
+    else free = max(free, $abstime - before);
+    if ($abstime == 1u || $abstime == 2.2u) declared = declared + 1;
+    before = $abstime;
+    if ($abstime == 2.2u) $strobe("bounded ok=%0d maxstep ok=%0d declared=%0d", longest < 0.0500001u && longest > 0.04u, free > 0.2u && free < 0.3000001u, declared);
+  end
+endmodule

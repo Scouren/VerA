@@ -1,0 +1,98 @@
+error[VA0902]: this construct (`ident`) is not implemented yet
+ --> tests/sema/parsed_not_analyzed.v:9:15
+  |
+9 |   input [3:0] d;                      //~ ERROR VA0902
+  |               ^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`bounds`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:12:8
+   |
+12 |   wire [3:0] w;                       //~ ERROR VA0902
+   |        ^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`signal`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:13:3
+   |
+13 |   tri t;                              //~ ERROR VA0902
+   |   ^^^^^ parsed, but not supported by semantic analysis yet
+
+warning[VA0315]: variable `i` is never read
+  --> tests/sema/parsed_not_analyzed.v:14:11
+   |
+14 |   integer i;                          //~ WARN VA0315
+   |           ^ declared here
+   |
+   = help: remove it, or check for a misspelled use
+
+error[VA0902]: this construct (`modifier`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:15:13
+   |
+15 |   parameter signed p = 1;             //~ ERROR VA0902
+   |             ^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`var`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:16:3
+   |
+16 |   time now;                           //~ ERROR VA0902
+   |   ^^^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`gate`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:17:3
+   |
+17 |   and g (q, clk, clk);                //~ ERROR VA0902
+   |   ^^^^^^^^^^^^^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`int`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:18:10
+   |
+18 |   leaf #(3) u1 (clk);                 //~ ERROR VA0902
+   |          ^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`conn`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:19:13
+   |
+19 |   leaf u2 (.a(clk));                  //~ ERROR VA0902
+   |             ^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`index`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:20:10
+   |
+20 |   assign w[0] = clk;                  //~ ERROR VA0902
+   |          ^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`binary`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:22:10
+   |
+22 |     q <= d >> 1;                      //~ ERROR VA0902
+   |          ^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`unary`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:23:10
+   |
+23 |     q <= &clk;                        //~ ERROR VA0902
+   |          ^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`concat`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:24:10
+   |
+24 |     q <= {clk, clk};                  //~ ERROR VA0902
+   |          ^^^^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`case`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:25:5
+   |
+25 |     case (clk) 0: q <= 1; endcase     //~ ERROR VA0902
+   |     ^^^^^^^^^^^^^^^^^^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`index`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:28:19
+   |
+28 |   always @(clk or d[0]) q = clk;      //~ ERROR VA0902
+   |                   ^^^ parsed, but not supported by semantic analysis yet
+
+error[VA0902]: this construct (`delay-stmt`) is not implemented yet
+  --> tests/sema/parsed_not_analyzed.v:29:11
+   |
+29 |   initial #5 q = 0;                   //~ ERROR VA0902
+   |           ^^^^^^^^ parsed, but not supported by semantic analysis yet
+

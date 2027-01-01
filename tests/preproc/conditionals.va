@@ -1,0 +1,22 @@
+//@ dump: pp
+//@ revisions: plain fast both
+//@[fast] args: -D FAST
+//@[both] args: -D FAST -D DEBUG=3
+`ifdef FAST
+speed = fast;
+`else
+speed = slow;
+`endif
+`ifndef DEBUG
+level = 0;
+`elsif NEVER
+level = never;
+`else
+level = `DEBUG;
+`endif
+`ifdef OUTER
+`ifdef FAST
+nested = hidden;
+`endif
+`endif
+done;

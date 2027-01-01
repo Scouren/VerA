@@ -1,0 +1,25 @@
+//@ dump: amir
+//@ args: --passes=none
+// if/else becomes a control-flow graph; a variable assigned on both paths becomes a phi.
+`include "disciplines.vams"
+module clamp(a, b);
+  inout a, b;
+  electrical a, b;
+  real i;
+  analog begin
+    if (V(a, b) > 1.0)
+      i = 1m;
+    else
+      i = V(a, b) * 1m;
+    I(a, b) <+ i;
+  end
+endmodule
+// CHECK: b0:
+// CHECK: condbr %[[#]], b1, b2
+// CHECK: b1: ; preds: b0
+// CHECK: br b3
+// CHECK: b2: ; preds: b0
+// CHECK: br b3
+// CHECK: b3: ; preds: b1, b2
+// CHECK-NEXT: = phi
+// CHECK-NEXT: contrib_flow a, b

@@ -1,0 +1,13 @@
+//@ stage: sema
+// A module with analog behaviour and no digital process may declare digital variables and
+// nets with ranges (the VPI object model reads them); analog code does not read them.
+`include "disciplines.vams"
+module analog_reg_vector(p, n);
+  inout p, n;
+  electrical p, n;
+  electrical [0:3] bus;
+  reg [3:0] state;
+  reg ready;
+  wire signed [7:0] w;
+  analog I(p, n) <+ V(p, n);
+endmodule

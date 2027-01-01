@@ -1,0 +1,4 @@
+module resistor
+  I(a, b) <+ 0.015
+    d/dV(a) = 0.01
+    d/dV(b) = -0.01

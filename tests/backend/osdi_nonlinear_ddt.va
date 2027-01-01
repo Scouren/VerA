@@ -1,0 +1,15 @@
+//@ check: osdi
+//@ revisions: point mfactor describe
+//@[point] eval: a=0.8 b=0.1 ddt0=2.5
+//@[mfactor] eval: a=0.8 b=-0.3 ddt0=-1e3 inst.$mfactor=2
+//@[describe] run: --describe
+// A ddt() whose result is multiplied by a bias-dependent factor is not the charge of a
+// node. The CFG kernels give it an implicit unknown of its own, ddt0 = d/dt(1p * V(a, b)),
+// with the row  d/dt(1p * V(a, b)) - ddt0 = 0  (CHG = 1p * V(a, b), RES = -ddt0), and the
+// contribution reads ddt0. The module is an OSDI device with three nodes.
+`include "disciplines.vams"
+module nonlinear(a, b);
+  inout a, b;
+  electrical a, b;
+  analog I(a, b) <+ ddt(1p * V(a, b)) * (1.0 + V(a, b));
+endmodule

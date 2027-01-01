@@ -1,0 +1,4 @@
+$ vera --run --param r=-5 hello.va
+=== hello ===
+error[VA0403]: value -5 of parameter `r` is outside its declared range (0:inf)
+(exit 1)

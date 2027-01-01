@@ -1,0 +1,17 @@
+// What a simulator gets of a capacitor: the charge q = c * V(p, n), which it
+// differentiates in time with its own method. In a small-signal analysis the
+// derivative is a factor j*2*pi*f, so the admittance from p to p at 1 MHz is
+//   j * 2 * pi * 1e6 * 1n = j * 6.283185307 mS
+// `//! acdyn` asserts that term of the device.
+//! analysis ac
+//! bias V(p) = 1
+//! acdyn (p,p) f=1e6 re=0 im=6.283185307179586e-3
+//! print none
+`include "disciplines.vams"
+
+module charge(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real c = 1n from [0:inf);
+  analog I(p, n) <+ ddt(c * V(p, n));
+endmodule

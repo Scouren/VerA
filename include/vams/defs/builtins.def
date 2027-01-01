@@ -1,0 +1,152 @@
+// Built-in functions, analog operators and system functions.
+//
+// BUILTIN(Name, "spelling", minArgs, maxArgs, Class, LangMask)        maxArgs 255 = any number
+//   Math      pure function of one or two reals; allowed in constant expressions; compiled
+//             by the kernels of the back end (an AMIR `call`)
+//   MathN     pure function, allowed in constant expressions, of any arity (an AMIR
+//             `calln`): the interpreter and the compiled kernels both compute it
+//             (evalBuiltinN; src/backend/kernel/gap.cpp cfgCallN), with its derivative in autodiff
+//   AnalogOp  carries state across time steps (LRM "analog operators"): only inside
+//             analog blocks, never in constant expressions, and not in conditionally
+//             executed statements (VA0310)
+//   SysFunc   simulator query; analog only, not a constant
+//   Event     event function (LRM 5.10): only in the event expression of `@(...)`
+//   Noise     small-signal source (LRM 4.6.4): zero in every large-signal analysis
+//   Impure    has an effect or fills variables named as arguments (LRM 9.5, 9.13)
+//
+// Adding a Math row makes the build fail in three exhaustive switches until you supply:
+//   its value        src/sema/builtins.cpp       evalBuiltin()
+//   its derivative   src/ir/autodiff.cpp         builtinDerivative()
+//   its machine code src/backend/llvm_codegen.cpp mathFn()
+// A row of any other class needs its value in evalBuiltinN (MathN) or its meaning in
+// the reference interpreter (src/ir/amir_eval.cpp, EXTEND(builtin)), and its typing in
+// builtinSignature (src/sema/builtins.cpp) when its arguments are not all reals.
+#ifndef BUILTIN
+#define BUILTIN(name, spelling, minArgs, maxArgs, cls, langs)
+#endif
+BUILTIN(Sin,         "sin",          1, 1, Math,     lang::Analog)
+BUILTIN(Cos,         "cos",          1, 1, Math,     lang::Analog)
+BUILTIN(Tan,         "tan",          1, 1, Math,     lang::Analog)
+BUILTIN(Tanh,        "tanh",         1, 1, Math,     lang::Analog)
+BUILTIN(Atan,        "atan",         1, 1, Math,     lang::Analog)
+BUILTIN(Exp,         "exp",          1, 1, Math,     lang::Analog)
+BUILTIN(Limexp,      "limexp",       1, 1, Math,     lang::Analog)
+BUILTIN(Ln,          "ln",           1, 1, Math,     lang::Analog)
+BUILTIN(Log,         "log",          1, 1, Math,     lang::Analog)
+BUILTIN(Sqrt,        "sqrt",         1, 1, Math,     lang::Analog)
+BUILTIN(Abs,         "abs",          1, 1, Math,     lang::Analog)
+BUILTIN(Pow,         "pow",          2, 2, Math,     lang::Analog)
+BUILTIN(Min,         "min",          2, 2, Math,     lang::Analog)
+BUILTIN(Max,         "max",          2, 2, Math,     lang::Analog)
+BUILTIN(Ddt,         "ddt",          1, 2, AnalogOp, lang::Analog)
+BUILTIN(Idt,         "idt",          1, 4, AnalogOp, lang::Analog)
+BUILTIN(Temperature, "$temperature", 0, 0, SysFunc,  lang::Analog)
+BUILTIN(Vt,          "$vt",          0, 1, SysFunc,  lang::Analog)
+BUILTIN(Abstime,     "$abstime",     0, 0, SysFunc,  lang::Analog)
+// ---- LRM 4.3: the mathematical functions the kernels do not compile yet
+BUILTIN(Sinh,        "sinh",         1, 1, MathN,    lang::Analog)
+BUILTIN(Cosh,        "cosh",         1, 1, MathN,    lang::Analog)
+BUILTIN(Asin,        "asin",         1, 1, MathN,    lang::Analog)
+BUILTIN(Acos,        "acos",         1, 1, MathN,    lang::Analog)
+BUILTIN(Atan2,       "atan2",        2, 2, MathN,    lang::Analog)
+BUILTIN(Hypot,       "hypot",        2, 2, MathN,    lang::Analog)
+BUILTIN(Asinh,       "asinh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Acosh,       "acosh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Atanh,       "atanh",        1, 1, MathN,    lang::Analog)
+BUILTIN(Floor,       "floor",        1, 1, MathN,    lang::Analog)
+BUILTIN(Ceil,        "ceil",         1, 1, MathN,    lang::Analog)
+BUILTIN(Ln1p,        "ln1p",         1, 1, MathN,    lang::Analog)
+BUILTIN(Expm1,       "expm1",        1, 1, MathN,    lang::Analog)
+BUILTIN(Clog2,       "$clog2",       1, 1, MathN,    lang::All)
+BUILTIN(Rtoi,        "$rtoi",        1, 1, MathN,    lang::All)
+BUILTIN(Itor,        "$itor",        1, 1, MathN,    lang::All)
+BUILTIN(KnownBits,   "$mx$known",    2, 2, MathN,    lang::Analog)   // internal (mixed designs): a discrete value and its x/z bits; its use in a solution with any is an error (LRM 7.3.2)
+// ---- LRM 4.5: analog operators
+BUILTIN(Idtmod,      "idtmod",       1, 5, AnalogOp, lang::Analog)
+BUILTIN(Ddx,         "ddx",          2, 2, AnalogOp, lang::Analog)
+BUILTIN(Absdelay,    "absdelay",     2, 3, AnalogOp, lang::Analog)
+BUILTIN(Transition,  "transition",   1, 5, AnalogOp, lang::Analog)
+BUILTIN(Slew,        "slew",         1, 3, AnalogOp, lang::Analog)
+BUILTIN(LastCrossing,"last_crossing",1, 2, AnalogOp, lang::Analog)
+BUILTIN(Limit,       "$limit",       1, 255, AnalogOp, lang::Analog)
+// ---- LRM 4.5.11, 4.5.12: Laplace and Z-transform filters. Arguments 2 and 3 are arrays
+// (sema flattens each into its length and its elements; see src/sim/filters.cpp).
+BUILTIN(LaplaceZp,   "laplace_zp",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceZd,   "laplace_zd",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceNp,   "laplace_np",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(LaplaceNd,   "laplace_nd",   3, 4, AnalogOp, lang::Analog)
+BUILTIN(ZiZp,        "zi_zp",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiZd,        "zi_zd",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiNp,        "zi_np",        4, 6, AnalogOp, lang::Analog)
+BUILTIN(ZiNd,        "zi_nd",        4, 6, AnalogOp, lang::Analog)
+// ---- LRM 5.10: event functions
+BUILTIN(InitialStep, "initial_step", 0, 255, Event,  lang::Analog)
+BUILTIN(FinalStep,   "final_step",   0, 255, Event,  lang::Analog)
+BUILTIN(Cross,       "cross",        1, 5, Event,    lang::Analog)
+BUILTIN(Above,       "above",        1, 4, Event,    lang::Analog)
+BUILTIN(Timer,       "timer",        1, 4, Event,    lang::Analog)
+BUILTIN(Absdelta,    "absdelta",     2, 5, Event,    lang::Analog)
+// ---- LRM 4.6: analysis-dependent functions
+BUILTIN(Analysis,    "analysis",     1, 255, SysFunc, lang::Analog)
+BUILTIN(AcStim,      "ac_stim",      0, 3, Noise,    lang::Analog)
+BUILTIN(WhiteNoise,  "white_noise",  1, 2, Noise,    lang::Analog)
+BUILTIN(FlickerNoise,"flicker_noise",2, 3, Noise,    lang::Analog)
+BUILTIN(NoiseTable,  "noise_table",  1, 2, Noise,    lang::Analog)   // LRM 4.6.4.3: 0 in large-signal analyses; sema checks the table
+BUILTIN(NoiseTableLog,"noise_table_log",1, 2, Noise,  lang::Analog)
+// ---- LRM clause 9: system functions of the analog context
+BUILTIN(Simparam,    "$simparam",    1, 2, SysFunc,  lang::Analog)
+BUILTIN(SimparamStr, "$simparam$str",1, 1, SysFunc,  lang::Analog)
+BUILTIN(ParamGiven,  "$param_given", 1, 1, SysFunc,  lang::Analog)
+BUILTIN(PortConnected,"$port_connected",1, 1, SysFunc, lang::Analog)
+BUILTIN(Mfactor,     "$mfactor",     0, 0, SysFunc,  lang::Analog)
+BUILTIN(Prev, "$prev", 1, 1, SysFunc,
+        lang::Analog)  // VerA 0.23's: the argument at the last accepted point (src/ir/previous.cpp)
+BUILTIN(Xposition,   "$xposition",   0, 0, SysFunc,  lang::Analog)
+BUILTIN(Yposition,   "$yposition",   0, 0, SysFunc,  lang::Analog)
+BUILTIN(Angle,       "$angle",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Hflip,       "$hflip",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Vflip,       "$vflip",       0, 0, SysFunc,  lang::Analog)
+BUILTIN(Realtime,    "$realtime",    0, 1, SysFunc,  lang::Analog)
+BUILTIN(Simprobe,    "$simprobe",    2, 3, SysFunc,  lang::Analog)   // LRM 9.16: the flattener resolves a sibling's name; elsewhere the fallback
+BUILTIN(AnalogNodeAlias,"$analog_node_alias", 2, 2, SysFunc, lang::Analog)   // LRM 9.20: resolved by the flattener; 0 where it is not
+BUILTIN(AnalogPortAlias,"$analog_port_alias", 2, 2, SysFunc, lang::Analog)
+BUILTIN(AnalogInitial,"$analog_initial$", 0, 0, SysFunc, lang::Analog)   // internal: 1 until the first accepted point after a reset or a new card (the guard of `analog initial`)
+// ---- LRM 9.5, 9.13: functions with an effect (files, the random sequence) or that fill
+// variables named as arguments. Executed in order, never merged, never removed.
+BUILTIN(SFormat,     "$sformat",     2, 255, Impure, lang::Analog)   // as a task: $sformat(target, format, args...)
+BUILTIN(SWrite,      "$swrite",      1, 255, Impure, lang::Analog)   // as a task: $swrite(target, args...)
+BUILTIN(SScanf,      "$sscanf",      2, 255, Impure, lang::Analog)
+BUILTIN(ScanItem,    "$scan$item",   1, 1, Impure,   lang::Analog)   // internal: item k of the last scan or read
+BUILTIN(TableModel,  "$table_model", 2, 255, Impure, lang::Analog)   // LRM 9.21; sema lays out the arguments (src/sim/table_model.cpp)
+BUILTIN(StrRepeat,   "$str$repeat",  2, 2, Impure,   lang::Analog)   // internal: (string, count) -> the string count times ({n{s}} with a run-time n)
+BUILTIN(Fopen,       "$fopen",       1, 2, Impure,   lang::Analog)
+BUILTIN(Fgets,       "$fgets",       2, 2, Impure,   lang::Analog)
+BUILTIN(Fscanf,      "$fscanf",      2, 255, Impure, lang::Analog)
+BUILTIN(Feof,        "$feof",        1, 1, Impure,   lang::Analog)
+BUILTIN(Ftell,       "$ftell",       1, 1, Impure,   lang::Analog)
+BUILTIN(Fseek,       "$fseek",       3, 3, Impure,   lang::Analog)
+BUILTIN(Rewind,      "$rewind",      1, 1, Impure,   lang::Analog)
+BUILTIN(Ferror,      "$ferror",      2, 2, Impure,   lang::Analog)
+BUILTIN(Random,      "$random",      0, 1, Impure,   lang::Analog)
+BUILTIN(Arandom,     "$arandom",     0, 2, Impure,   lang::Analog)
+BUILTIN(RdistUniform,"$rdist_uniform", 3, 4, Impure, lang::Analog)
+BUILTIN(RdistNormal, "$rdist_normal", 3, 4, Impure,  lang::Analog)
+BUILTIN(RdistExponential, "$rdist_exponential", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistPoisson, "$rdist_poisson", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistChiSquare, "$rdist_chi_square", 2, 3, Impure, lang::Analog)
+BUILTIN(RdistT,      "$rdist_t",     2, 3, Impure,   lang::Analog)
+BUILTIN(RdistErlang, "$rdist_erlang", 3, 4, Impure,  lang::Analog)
+BUILTIN(DistUniform, "$dist_uniform", 3, 4, Impure,  lang::Analog)   // the integer family in the analog context (Table 9-10)
+BUILTIN(DistNormal,  "$dist_normal", 3, 4, Impure,   lang::Analog)
+BUILTIN(DistExponential, "$dist_exponential", 2, 3, Impure, lang::Analog)
+BUILTIN(DistPoisson, "$dist_poisson", 2, 3, Impure,  lang::Analog)
+BUILTIN(DistChiSquare, "$dist_chi_square", 2, 3, Impure, lang::Analog)
+BUILTIN(DistT,       "$dist_t",      2, 3, Impure,   lang::Analog)
+BUILTIN(DistErlang,  "$dist_erlang", 3, 4, Impure,   lang::Analog)
+BUILTIN(TestPlusargs, "$test$plusargs", 1, 1, Impure, lang::Analog)   // LRM 9.12
+BUILTIN(ValuePlusargs, "$value$plusargs", 2, 2, Impure, lang::Analog)
+// A call of an analog system task or function a VPI application registered (Verilog-AMS
+// 12.32): (site, mode, arguments...), made by sema only (src/vpi/analog_systf.h); its
+// spelling cannot be called by name.
+BUILTIN(VpiSystf,    "$vpi$systf",   2, 255, SysFunc,  lang::Analog)
+#undef BUILTIN

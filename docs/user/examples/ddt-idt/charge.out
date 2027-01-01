@@ -1,0 +1,11 @@
+$ vera --dump=kernel charge.va | sed -n '/node form/,$p'
+  node form: 2 nodes (2 nets, 0 branch flows, 0 implicit), 4 Jacobian entries (0 resistive, 4 reactive, none depends on the bias)
+    current into: p n
+    charge into: p n
+    (p, p)  react:param
+    (p, n)  react:param
+    (n, p)  react:param
+    (n, n)  react:param
+$ vera --run charge.va
+acdyn (p,p) f=1e6 re got=0 want=0 ok=1
+acdyn (p,p) f=1e6 im got=0.006283185307179587 want=0.006283185307179586 ok=1

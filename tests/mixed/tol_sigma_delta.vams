@@ -1,0 +1,35 @@
+//@ args: --run
+// Step control in a mixed run: a first-order sigma-delta modulator, 1,000 clocks of 100 ns. The density of ones is the
+// input, 0.3, to one clock; the integrator (1 pF, 10 uA, a leak of 1 nS) stays in its range.
+//! solve
+//! print none
+//! tolerance
+//! time 0, 100u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+module tol_sigma_delta();
+  electrical u, x;
+  ground g;
+  electrical g;
+  reg clk, q;
+  integer ones, n;
+  real most;
+  initial begin
+    clk = 0;
+    q = 0;
+    ones = 0;
+    n = 0;
+    forever #50 clk = ~clk;
+  end
+  always @(posedge clk) begin
+    q = V(x) > 0.0;
+    n = n + 1;
+    if (q) ones = ones + 1;
+  end
+  analog begin
+    V(u, g) <+ 0.3;
+    I(x, g) <+ 1e-12 * ddt(V(x)) + 1e-9 * V(x) - ($abstime > 0 ? 1e-5 * (V(u) - (q ? 1.0 : -1.0)) : 0.0);
+    most = max(most, abs(V(x)));
+    @(final_step) $strobe("clocks=%0d density ok=%0d range ok=%0d", n, abs(2.0 * ones / n - 1.0 - 0.3) < 2.1e-3, most < 1.4);
+  end
+endmodule

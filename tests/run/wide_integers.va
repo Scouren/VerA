@@ -1,0 +1,24 @@
+//@ args: --run
+// Integers wider than 32 bits (Type::Long): sized literals, 64-bit parameters, unsigned
+// comparison at the larger width, shifts, $realtobits / $bitstoreal, $clog2 of a width.
+//! print none
+`include "disciplines.vams"
+module m(p); inout p; electrical p;
+  parameter base = 64'h0020000000000001;
+  localparam high = 64'hf123456789abcdef;
+  localparam low = high & 64'h00000000ffffffff;
+  integer a, k;
+  string text;
+  analog begin
+    a = -1; k = 4;
+    $strobe("%0d %0d %0d %0d", base, high, low, base == 9007199254740993);
+    $strobe("%0d %0d %0d %0d", a == 40'hFF_FFFF_FFFF, a == 40'h00_FFFF_FFFF, (a >> k) == 40'h00_0FFF_FFFF, (a << k) == 40'h00_FFFF_FFF0);
+    $strobe("%0d %0d %0d", a > 128'h1, (a << 28) > 64'h1, a < 40'sh0);
+    $strobe("%0d %0d %g", $realtobits(1.0) == 64'h3FF0000000000000, $realtobits(V(p)) == 0, $bitstoreal(64'h3FE0000000000000));
+    $strobe("%0d %0d %0d %0d", $clog2(4'shf), $clog2(64'hffffffffffffffff), $clog2(128'shffffffffffffffffffffffffffffffff), $clog2(-8'sd1));
+    $strobe("%0d %0d %0d %0d", $clog2(a), $clog2(40'h100000000), $clog2(40'h100000001), $clog2(4'd8 + $clog2(a + 1)));   // two halves; nested
+    $sformat(text, "%s", 64'h4142434445464748);
+    $strobe("%s %0d", text, 64'h8000000000000000 > 64'h1);
+    I(p) <+ V(p);
+  end
+endmodule

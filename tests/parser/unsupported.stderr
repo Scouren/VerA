@@ -1,0 +1,12 @@
+error[VA0204]: expected a module item, found keyword `connectrules`
+ --> tests/parser/unsupported.va:6:3
+  |
+6 |   connectrules r;                     //~ ERROR VA0204
+  |   ^^^^^^^^^^^^ this keyword does not start a module item (A.1.4)
+
+error[VA0205]: expected a statement, found keyword `paramset`
+ --> tests/parser/unsupported.va:9:5
+  |
+9 |     paramset p;                       //~ ERROR VA0205
+  |     ^^^^^^^^ this keyword starts neither a statement nor a block item (A.2.8, A.6.4)
+

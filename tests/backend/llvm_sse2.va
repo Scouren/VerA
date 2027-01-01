@@ -1,0 +1,21 @@
+//@ check: filecheck
+//@ dump: llvm
+//@ args: --target-cpu=x86-64
+// The three kernels and the descriptor, straight into LLVM IR. On a baseline x86-64 target (SSE2) the
+// batch kernel works on <2 x double>. The target has no fused multiply-add, so the kernels
+// call VerA's math library in the run-time library (runtime/vams_gm.h), once per lane.
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  analog I(a, c) <+ is * (exp(V(a, c) / $vt) - 1.0);
+endmodule
+// CHECK: @vams_model_diode = constant
+// CHECK: define i32 @diode_setup_env(ptr noalias
+// CHECK: define i32 @diode_eval_nodes(ptr noalias
+// CHECK: call double @vams_gm_exp(double
+// CHECK: define i32 @diode_eval_nodes_batch(i64
+// CHECK: load <2 x double>
+// CHECK: call double @vams_gm_exp(double
+// CHECK: store <2 x double>

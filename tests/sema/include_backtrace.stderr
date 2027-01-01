@@ -1,0 +1,7 @@
+error[VA0317]: invalid value for `abstol`: expected a constant number
+ --> tests/sema/inputs/broken_header.vams:2:12
+  |
+2 |   abstol = "tiny";
+  |            ^^^^^^ wrong kind of value
+  = note: included from tests/sema/include_backtrace.va:3:1
+

@@ -1,0 +1,9 @@
+--- diagnostics ---
+error[VA1202]: the run made no progress in simulated time: more than 1000 statements ran at time 0
+ --> tests/driver/event_budget.v:4:58
+  |
+4 | module t; reg a = 0; integer n = 0; always begin a = ~a; n = n + 1; end endmodule
+  |                                                          ^^^^^^^^^
+
+error: `tests/driver/event_budget.v`: 1 error
+note: run `vera --explain VA1202` for a detailed explanation of the first error

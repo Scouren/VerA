@@ -1,0 +1,24 @@
+//@ dump: hir
+// Implicit conversions are explicit in HIR, so later stages never guess a type.
+`include "disciplines.vams"
+module conv(a);
+  inout a;
+  electrical a;
+  parameter integer n = 3;
+  real x;
+  integer k;
+  analog begin
+    x = n + 1;
+    x = n * V(a);
+    k = x;
+    x = k > 2 ? 1 : 2.5;
+    x = pow(n, 2) + sin(k);
+    I(a) <+ x;
+  end
+endmodule
+// CHECK: assign x = itor(add(param(n), 1))
+// CHECK: assign x = mul(itor(param(n)), potential(a, gnd))
+// CHECK: assign k = rtoi(var(x))
+// CHECK: assign x = select(gt(var(k), 2), itor(1), 2.5)
+// CHECK: assign x = add(pow(itor(param(n)), itor(2)), sin(itor(var(k))))
+// CHECK-NOT: <error>

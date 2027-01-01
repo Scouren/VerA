@@ -1,0 +1,38 @@
+//@ check: backend
+//@ eval: a=0.62 b=0.11 c=0.2
+//@ revisions: o0 o1 o3 w2 w4 w8 fast novec units
+//@[o0] args: -O0
+//@[o1] args: -O1
+//@[o3] args: -O3
+//@[w2] args: --vector-width=2
+//@[w4] args: --vector-width=4
+//@[w8] args: --vector-width=8
+//@[fast] args: --fast-math
+//@[novec] args: --no-vector-math
+//@[units] args: --codegen-units=1
+// One model, built and run under every code-generation option. Each revision is linked
+// into an executable; its scalar kernel and its SIMD batch kernel are compared with the
+// AMIR interpreter, entry by entry (contributions, resistive and reactive Jacobian), and
+// so is its node form (eval_nodes, eval_nodes_resist, eval_nodes_batch).
+`include "disciplines.vams"
+module mix(a, b, c);
+  inout a, b, c;
+  electrical a, b, c;
+  parameter real r = 2k from (0:inf);
+  parameter real is = 1e-14 from (0:inf);
+  parameter real cap = 3p from [0:inf);
+  real vd, id, q;
+  analog begin
+    vd = V(a, b) - V(c) * 0.5;
+    id = is * (exp(vd / $vt) - 1.0) + vd / r;
+    if (vd > 0.3)
+      id = id + 1e-3 * tanh(vd - 0.3) * sqrt(vd + 1.0);
+    else
+      id = id - 1e-6 * vd * vd;
+    q = cap * V(a, b) * (1.0 + 0.1 * V(a, b));
+    I(a, b) <+ id;
+    I(a, b) <+ ddt(q);
+    I(c) <+ V(c) / (r * 10.0) + min(vd, 2.0) * 1e-9 + pow(abs(vd) + 1.0, 1.5) * 1e-12;
+    I(c) <+ ln(V(c) * V(c) + 1.0) * sin(vd) * cos(V(c)) * 1e-6 + max(atan(vd), log(vd * vd + 1.0)) * 1e-9;
+  end
+endmodule

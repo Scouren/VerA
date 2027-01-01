@@ -1,0 +1,8 @@
+error[VA0201]: expected `;`, found keyword `endmodule`
+ --> tests/preproc/missing_semicolon_after_macro.va:6:26
+  |
+6 |   parameter real p = `ONE             //~ ERROR VA0201
+  |                          ^ expected `;` here
+  |
+  = help: fix-it: insert `;` at 6:26
+

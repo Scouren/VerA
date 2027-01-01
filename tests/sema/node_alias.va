@@ -1,0 +1,22 @@
+//@ stage: sema
+// $analog_node_alias rules (LRM 9.20).
+`include "disciplines.vams"
+module node_alias_rules(p);
+  inout p; electrical p;
+  electrical first, second, local_node;
+  electrical [3:0] bus;
+  integer s;
+  string path;
+  analog initial begin
+    s = $analog_node_alias(first, "$root.top.a");
+    s = $analog_node_alias(second, "first");          //~ ERROR VA0318
+    s = $analog_node_alias(bus[1], "$root.top.a");    //~ ERROR VA0318
+    s = $analog_node_alias(p, "$root.top.a");         //~ ERROR VA0318
+    path = "top.a";
+    s = $analog_node_alias(local_node, path);         //~ ERROR VA0318
+  end
+  analog begin
+    s = $analog_node_alias(local_node, "top.a");      //~ ERROR VA0318
+    I(p) <+ V(p) + s;
+  end
+endmodule

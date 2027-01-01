@@ -1,0 +1,40 @@
+//@ check: vpi
+//@ run: reject_state.c
+//@ args: --vpi-testbench={here}/reject_state.c
+// A rejected solution leaves no trace (LRM 9.3, 12.36): the application rejects the
+// first solution past t = 1.2, whose evaluation made the first $table_model call (the capture,
+// 9.21.1, must be the retry's), and the one at t = 2, whose timer event formatted "20",
+// counted and wrote a line: the retry sees the state of the last accepted point. The grid
+// (0.7) misses the timer's times: they are breakpoints, points of their own.
+//! analysis static
+//! print none
+`include "disciplines.vams"
+module held(p, n);
+  inout p, n;
+  electrical p, n;
+  string s = "none";
+  integer count, fd, in, rc, v;
+  real xs[0:1], ys[0:1], y;
+  analog begin
+    @(initial_step) begin
+      fd = $fopen("/dev/null", "w");
+      in = $fopen("reject_state.dat", "r");   // written by the application
+    end
+    xs[0] = 0.0; xs[1] = 1.0;
+    ys[0] = 0.0; ys[1] = $abstime;
+    if ($abstime > 1.1) y = $table_model(0.5, xs, ys, "1L");
+    V(p, n) <+ count;
+    @(timer(1, 1)) begin
+      $sformat(s, "%g", 10 * $abstime);
+      count = count + 1;
+      $fwrite(fd, "%s\n", s);
+      rc = $fscanf(in, "%d", v);
+    end
+    $strobe("t=%g s=%s count=%0d y=%g v=%0d rc=%0d", $abstime, s, count, y, v, rc);
+  end
+endmodule
+module top;
+  electrical out, gnd;
+  ground gnd;
+  held h(.p(out), .n(gnd));
+endmodule

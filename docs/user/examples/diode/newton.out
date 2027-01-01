@@ -1,0 +1,20 @@
+$ vera --run newton.va
+iteration 1: V(ai) = 0.000000 V
+iteration 2: V(ai) = 5.000000 V
+iteration 3: V(ai) = 4.526149 V
+iteration 4: V(ai) = 1.086779 V
+iteration 5: V(ai) = 1.060915 V
+iteration 6: V(ai) = 1.035051 V
+iteration 7: V(ai) = 1.009191 V
+iteration 8: V(ai) = 0.983337 V
+iteration 9: V(ai) = 0.957505 V
+iteration 10: V(ai) = 0.931728 V
+iteration 11: V(ai) = 0.906103 V
+iteration 12: V(ai) = 0.880889 V
+iteration 13: V(ai) = 0.856758 V
+iteration 14: V(ai) = 0.835325 V
+iteration 15: V(ai) = 0.819648 V
+iteration 16: V(ai) = 0.812493 V
+iteration 17: V(ai) = 0.811307 V
+iteration 18: V(ai) = 0.811279 V
+solution: V(ai) = 0.811279 V, I = 4.1887e-01 A

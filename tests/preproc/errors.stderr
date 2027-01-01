@@ -1,0 +1,105 @@
+error[VA0107]: macro `LOOP` expands to itself
+ --> tests/preproc/errors.va:3:14
+  |
+3 | `define LOOP `LOOP           //~ ERROR VA0107
+  |         ---- macro defined here
+  |              ^^^^^ recursive use
+  |
+  = note: macros are expanded by text substitution, so a macro can never refer to itself
+note: in expansion of macro `LOOP`
+  --> tests/preproc/errors.va:10:5
+   |
+10 | d = `LOOP;
+   |     ^^^^^ expanded here
+
+warning[VA0109]: macro `LIMIT` is redefined
+ --> tests/preproc/errors.va:5:9
+  |
+4 | `define LIMIT 10
+  |         ----- previous definition
+5 | `define LIMIT 20            //~ WARN VA0109
+  |         ^^^^^ redefined here
+  |
+  = help: use `undef LIMIT first if the change is intended
+
+error[VA1100]: `default_discipline`: the qualifier `electrical` is not a net type or `integer`, `real`, `reg`, `wreal` (Verilog-AMS 10.2)
+ --> tests/preproc/errors.va:6:1
+  |
+6 | `default_discipline electrical electrical //~ ERROR VA1100
+  | ^^^^^^^^^^^^^^^^^^^
+
+error[VA0101]: macro or directive `LIMT` is not defined
+ --> tests/preproc/errors.va:7:5
+  |
+7 | a = `LIMT;                  //~ ERROR VA0101
+  |     ^^^^^ not defined at this point
+  |
+  = help: did you mean `LIMIT`?
+
+error[VA0108]: macro `TWICE` takes 1 argument(s), but 2 were given
+ --> tests/preproc/errors.va:8:5
+  |
+2 | `define TWICE(x) ((x) + (x))
+  |         ----- macro defined here
+ ...
+8 | b = `TWICE(1, 2);           //~ ERROR VA0108
+  |     ^^^^^^ wrong number of arguments
+
+error[VA0108]: macro `TWICE` takes 1 argument(s), but 0 were given
+ --> tests/preproc/errors.va:9:5
+  |
+2 | `define TWICE(x) ((x) + (x))
+  |         ----- macro defined with parameters here
+ ...
+9 | c = `TWICE;                 //~ ERROR VA0108
+  |     ^^^^^^ used without an argument list
+
+error[VA0105]: cannot find include file "no_such_file.vams"
+  --> tests/preproc/errors.va:11:10
+   |
+11 | `include "no_such_file.vams" //~ ERROR VA0105
+   |          ^^^^^^^^^^^^^^^^^^^ no such file
+   |
+   = note: tried: tests/preproc/no_such_file.vams, stdlib/no_such_file.vams
+   = help: add the directory that contains it with `-I <dir>`
+
+error[VA0102]: expected a file name in double quotes after `include`
+  --> tests/preproc/errors.va:12:1
+   |
+12 | `include                    //~ ERROR VA0102
+   | ^^^^^^^^ file name missing
+
+error[VA1100]: `include`: only white space or a comment follows the file name on its line (IEEE 1364-2005 19.5)
+  --> tests/preproc/errors.va:13:29
+   |
+13 | `include "disciplines.vams" stray //~ ERROR VA1100
+   |                             ^^^^^
+
+error[VA0104]: `else` without a matching `ifdef` or `ifndef`
+  --> tests/preproc/errors.va:14:1
+   |
+14 | `else                       //~ ERROR VA0104
+   | ^^^^^ no open conditional here
+
+error[VA0104]: `endif` without a matching `ifdef` or `ifndef`
+  --> tests/preproc/errors.va:15:1
+   |
+15 | `endif                      //~ ERROR VA0104
+   | ^^^^^^ no open conditional here
+
+error[VA0111]: unknown keyword set "VAMS-9.9" in `begin_keywords`
+  --> tests/preproc/errors.va:16:17
+   |
+16 | `begin_keywords "VAMS-9.9"  //~ ERROR VA0111
+   |                 ^^^^^^^^^^ not a known keyword set
+   |
+   = help: known sets: "1364-1995", "1364-2001", "1364-2005", "VAMS-2.3", "VAMS-2.4", "VAMS-2023"
+
+error[VA0103]: this `ifdef` has no matching `endif`
+  --> tests/preproc/errors.va:17:1
+   |
+17 | `ifdef NEVER_CLOSED         //~ ERROR VA0103
+   | ^^^^^^ opened here, never closed
+   |
+   = help: add `endif` before the end of this file
+

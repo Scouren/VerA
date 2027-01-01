@@ -1,0 +1,7 @@
+5.000 q=0
+15.000 q=1
+15.000 x=1
+26.000 x=0
+35.000 q=0
+--- diagnostics ---
+$finish in tb at time 44 (time unit 1ns)

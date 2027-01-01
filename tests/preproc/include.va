@@ -1,0 +1,6 @@
+//@ dump: pp
+// The header is found next to this file's directory entry; its guard makes the second
+// include a no-op.
+`include "inputs/defs.vams"
+`include "inputs/defs.vams"
+g = `GMIN;

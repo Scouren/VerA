@@ -1,0 +1,22 @@
+//@ check: filecheck
+//@ dump: llvm
+// Binding-time analysis: `n * $vt` depends on a parameter and the temperature only, so
+// it is computed once in setup and read from the cache by every evaluation; so is its
+// reciprocal, which the derivative of the quotient takes. The exp
+// depends on the bias and stays in the kernel.
+`include "disciplines.vams"
+module diode(a, c);
+  inout a, c;
+  electrical a, c;
+  parameter real is = 1e-14 from (0:inf);
+  parameter real n = 1.1 from (0:inf);
+  analog I(a, c) <+ is * (exp(V(a, c) / (n * $vt)) - 1.0);
+endmodule
+// CHECK: define i32 @diode_setup_env(
+// CHECK: fmul double
+// CHECK: store double
+// CHECK: fdiv double 1.000000e+00
+// CHECK: store double
+// CHECK: define i32 @diode_eval_nodes(
+// CHECK-NOT: fdiv double 1.000000e+00
+// CHECK: call double @vams_gm

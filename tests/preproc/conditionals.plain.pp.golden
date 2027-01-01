@@ -1,0 +1,11 @@
+Identifier `speed`
+Assign `=`
+Identifier `slow`
+Semi `;`
+Identifier `level`
+Assign `=`
+IntLiteral `0`
+Semi `;`
+Identifier `done`
+Semi `;`
+Eof

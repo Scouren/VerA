@@ -1,0 +1,16 @@
+//@ dump: hir
+// HIR is what sema produces: names resolved to declarations, every expression typed.
+`include "disciplines.vams"
+module resistor(p, n);
+  inout p, n;
+  electrical p, n;
+  parameter real r = 1k from (0:inf);
+  analog I(p, n) <+ V(p, n) / r;
+endmodule
+// CHECK: discipline electrical potential=Voltage flow=Current domain=continuous
+// CHECK: module resistor
+// CHECK-NEXT: net p: electrical inout
+// CHECK-NEXT: net n: electrical inout
+// CHECK-NEXT: param real r = 1000 from (0:inf)
+// CHECK-NEXT: analog
+// CHECK-NEXT: contrib flow(p, n) <+ div(potential(p, n), param(r))

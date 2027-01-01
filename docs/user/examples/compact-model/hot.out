@@ -1,0 +1,2 @@
+$ vera --run hot.va
+vgs = 1.5 V  vds = 2.0 V  ids = 4.08754e-04 A

@@ -1,0 +1,43 @@
+Identifier `a`
+Assign `=`
+IntLiteral `8`  <- WIDTH
+Semi `;`
+Identifier `b`
+Assign `=`
+LParen `(`  <- SQ
+LParen `(`  <- SQ
+Identifier `v`  <- SQ
+Plus `+`  <- SQ
+IntLiteral `1`  <- SQ
+RParen `)`  <- SQ
+Star `*`  <- SQ
+LParen `(`  <- SQ
+Identifier `v`  <- SQ
+Plus `+`  <- SQ
+IntLiteral `1`  <- SQ
+RParen `)`  <- SQ
+RParen `)`  <- SQ
+Semi `;`
+Identifier `c`
+Assign `=`
+LParen `(`  <- AREA
+LParen `(`  <- SQ <- AREA
+LParen `(`  <- SQ <- AREA
+IntLiteral `2`  <- SQ <- AREA
+RParen `)`  <- SQ <- AREA
+Star `*`  <- SQ <- AREA
+LParen `(`  <- SQ <- AREA
+IntLiteral `2`  <- SQ <- AREA
+RParen `)`  <- SQ <- AREA
+RParen `)`  <- SQ <- AREA
+Plus `+`  <- AREA
+IntLiteral `3`  <- AREA
+Star `*`  <- AREA
+IntLiteral `8`  <- WIDTH <- AREA
+RParen `)`  <- AREA
+Semi `;`
+Identifier `d`
+Assign `=`
+IntLiteral `16`  <- WIDTH
+Semi `;`
+Eof

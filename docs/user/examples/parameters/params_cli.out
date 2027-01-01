@@ -1,0 +1,9 @@
+$ vera --run --param stages=4 params.va
+r = 2000 (given: 1), stages = 4, g = 0.0005 S, topology = series
+I(p,n) = 0.000125 A
+$ vera --run --param g=0.001 params.va
+r = 2000 (given: 1), stages = 2, g = 0.001 S, topology = series
+I(p,n) = 0.00025 A
+$ vera --run --param resistance=1 params.va
+vera: --run: module `params` has no parameter `resistance`
+(exit 2)

@@ -1,0 +1,26 @@
+//@ args: --run
+// Analog functions declared after their use (LRM 4.7 asks for no order): an analog block
+// calls `outer`, which calls `inner`, both below it; the analog blocks keep their order.
+// x = 3: inner = 3 * 3 + 1 = 10, outer = 2 * 10 + 3 = 23.
+//! bias V(p) = 3.0
+//! print none
+`include "disciplines.vams"
+module function_order(p);
+  inout p; electrical p;
+  real y;
+  analog y = outer(V(p));
+  analog $strobe("y=%g", y);
+  parameter real gain = 2.0;
+  analog function real outer;
+    input x; real x;
+    outer = gain * inner(x) + x;
+  endfunction
+  analog function real inner;
+    input x; real x;
+    inner = x * x + 1.0;
+  endfunction
+  analog begin
+    $strobe("inner=%g", inner(1.0));
+    I(p) <+ y;
+  end
+endmodule

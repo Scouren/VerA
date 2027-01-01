@@ -1,0 +1,34 @@
+//@ check: backend
+//@ revisions: held index
+//@ eval: a=0.4
+//@[index] args: -D INDEX
+// Strings in compiled code: a string variable that keeps its value from one point to
+// the next (its cell holds the pointer, a cell after the memory its length; the
+// initial value is a constant's address in state_init), strings compared by their
+// characters, a string from the run-time library ($sformat) held across points (string
+// parameters: tests/host/contract_strings.cva), integer arithmetic that wraps at
+// 32 bits; [index]: an index outside an array names the array as the interpreter does.
+// The executable's transcript must be `vera --run`'s, byte for byte.
+//! analysis tran
+//! time 0, 1e-9, 2e-9, 3e-9
+//! wave V(a) = 0.1, 0.6, 0.2, 0.9
+`include "disciplines.vams"
+module strs(a);
+  inout a;
+  electrical a;
+  string last = "init", seen;
+  integer big = 2147483000, k;
+  real cells[0:2];
+  analog begin
+    if (V(a) > 0.5) last = "high";
+    else if (V(a) < 0.15) last = "low";
+    $sformat(seen, "%s/%0d", last, big);
+    big = big + 400;
+    k = 3 * 1000000000;
+`ifdef INDEX
+    cells[$rtoi(V(a) * 5)] = V(a);
+`endif
+    $strobe("last=%s seen=%s ordered=%0d big=%0d k=%0d", last, seen, last < "i", big, k);
+    I(a) <+ V(a) * (last == "high" ? 2 : 1);
+  end
+endmodule

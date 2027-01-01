@@ -1,0 +1,15 @@
+Identifier `first`  <- M
+Identifier `last`  <- M
+Identifier `a`  <- M
+Assign `=`  <- M
+IntLiteral `1`  <- M
+Semi `;`  <- M
+Identifier `a`  <- M
+Assign `=`  <- M
+IntLiteral `11`  <- M
+Semi `;`  <- M
+Identifier `b`  <- M
+Assign `=`  <- M
+IntLiteral `2`  <- M
+Semi `;`  <- M
+Eof

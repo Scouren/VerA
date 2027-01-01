@@ -1,0 +1,6 @@
+`define A(x) (x)
+`ifdef B
+`A(1)
+`else
+`A(2)
+`endif

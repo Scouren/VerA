@@ -1,0 +1,10 @@
+$ vera unused.va
+warning[VA0315]: variable `power` is never read
+ --> unused.va:7:11
+  |
+7 |   real g, power;
+  |           ^^^^^ declared here
+  |
+  = help: remove it, or check for a misspelled use
+
+warning: `unused.va`: 1 warning

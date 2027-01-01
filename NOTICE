@@ -1,0 +1,15 @@
+VerA (the C++ compiler, called vamsc until version 0.1)
+Copyright 2026 Omar El-Sawy
+
+Licensed under the Apache License, Version 2.0: see LICENSE.
+
+What in this repository follows somebody else's text:
+
+* include/vams/backend/llvm_c.h repeats declarations of LLVM's C API (llvm-c), for systems with the library and without its headers.
+  The LLVM Project, Apache License 2.0 with LLVM Exceptions: https://llvm.org/LICENSE.txt
+* runtime/osdi_0_4.h and runtime/vams_osdi.h describe the device interface OSDI, written anew and compared with the headers of
+  OpenVAF-reloaded and ngspice: names, numbers and the order of members are theirs, for the simulators ask for them.
+* include/vams/vpi/vpi_user.h has the names and numbers of IEEE 1364-2005 Annex G and of the Verilog-AMS LRM 2023, clauses 11 and 12.
+* stdlib/ has the natures, disciplines, constants and primitives that the Verilog-AMS LRM 2023 names in its Annexes D and E.
+
+docs/conformance lists files of the VAMS Conformance Suite (https://github.com/OpenFAT/VAMS-Conformance-Suite) by name, with our results.

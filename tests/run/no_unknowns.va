@@ -1,0 +1,17 @@
+//@ args: --run
+// A module without a net: a system without unknowns, whose evaluation still computes values
+// through every kind of instruction that carries a derivative.
+//! print none
+module no_unknowns;
+  parameter real gain = 2.0;
+  real x, y;
+  integer k;
+  analog begin
+    x = gain * 3.0;
+    y = x > 5.0 ? sqrt(x) : -x;
+    for (k = 0; k < 3; k = k + 1) y = y + atan2(x, y) * k;
+    if (y > 1.0) x = min(x, y);
+    else x = max(x, y);
+    $strobe("%.6f %.6f %d", x, y, $clog2(17));
+  end
+endmodule

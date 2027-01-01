@@ -1,0 +1,39 @@
+unresolved: $unknown_task
+  0 sum's assignment = 0
+  0 a + b = 0
+  0 g3's terminal b = 0
+  0 strength of w: 0, other
+  0 y = 0
+after a delay
+start of the time step
+active
+inactive
+read-write
+before the non-blocking updates
+c, after the non-blocking update
+end of the time step
+  strobe
+read only
+  20 sum's assignment = 1
+  20 a + b = 1
+  20 strength of w: 1, strong
+  21 sum's assignment = 2
+  21 a + b = 2
+  21 g3's terminal b = 1
+  21 y = 1
+  22 strength of w: 2, other
+  22 strength of w: 1, weak
+  23 arr: index 5, value 9
+  25 the event statement = (no value)
+$unknown_task runs
+  force: vpiForce 1
+  release: vpiRelease 1
+  assign: vpiAssignStmt 0
+  deassign: vpiDeassign 0
+signal raised at 70
+signal SIGUSR1 at 71
+$stop
+while 3 repeat 2 for 3
+callbacks: 25 checks, 0 failed
+--- stderr ---
+$stop in top at time 72 (time unit 1ns)

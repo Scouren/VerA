@@ -1,0 +1,40 @@
+//@ args: --run
+// Step control in a mixed run: a switched capacitor of 1 pF fills one of 4 pF. Each clock phase begins with a time
+// constant of 1 ns and lasts 500: V(o) = 1 - 0.8^k after k transfers, in the middle of the phase that follows, to 1e-3.
+//! solve
+//! print none
+//! tolerance
+//! time 0, 10u
+`include "disciplines.vams"
+`timescale 1ns/1ps
+module tol_switched_cap();
+  electrical i, a, o;
+  ground g;
+  electrical g;
+  reg p, look;
+  integer k, wrong;
+  real g1, g2;
+  initial begin
+    p = 0;
+    k = 0;
+    forever #500 begin
+      if (p) k = k + 1;
+      p = ~p;
+    end
+  end
+  initial begin
+    look = 0;
+    #250 forever #500 look = ~look;
+  end
+  analog begin
+    V(i, g) <+ $abstime > 0 ? 1.0 : 0.0;
+    g1 = p ? 1e-3 : 1e-12;
+    g2 = p ? 1e-12 : 1e-3;
+    I(i, a) <+ g1 * V(i, a);
+    I(a, g) <+ 1e-12 * ddt(V(a, g));
+    I(a, o) <+ g2 * V(a, o);
+    I(o, g) <+ 4e-12 * ddt(V(o, g));
+    @(posedge look or negedge look) if (abs(V(o) - (1.0 - pow(0.8, k))) > 1e-3) wrong = wrong + 1;
+    @(final_step) $strobe("transfers=%0d wrong=%0d", k, wrong);
+  end
+endmodule

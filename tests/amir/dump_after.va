@@ -1,0 +1,13 @@
+//@ args: --dump-after=simplify
+//@ check: filecheck
+// --dump-after=<pass> shows the IR right after one pass: here after simplification but
+// before autodiff, so the constant is folded and there are no Jacobian entries yet.
+`include "disciplines.vams"
+module m(a);
+  inout a;
+  electrical a;
+  analog I(a) <+ (1.0 + 1.0) * V(a);
+endmodule
+// CHECK: const 2
+// CHECK: contrib_flow a, gnd
+// CHECK-NOT: jac_resist

@@ -1,0 +1,11 @@
+run 0
+app says so
+run 1, value 11 at 0
+run 2, value 22 at 0
+log: run 0
+log: app says so
+Scopes in reset_task:
+  reset_task.s (module sub)
+Scopes in reset_task.s:
+  reset_task.s.inner (named block)
+reset_task: 3 checks, 0 failed

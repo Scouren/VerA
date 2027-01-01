@@ -1,0 +1,45 @@
+error[VA0801]: continuous assignment to `q`, which is a variable: a continuous assignment, a port or a primitive output drives nets only (IEEE 1364-2005 6.1)
+  --> tests/mixed/rules.vams:14:10
+   |
+14 |   assign q = clk;                     //~ ERROR VA0801
+   |          ^
+
+error[VA0801]: procedural assignment to `w`, which is a net: only a variable (reg, integer, time, real) can be assigned in a process (IEEE 1364-2005 9.2)
+  --> tests/mixed/rules.vams:16:5
+   |
+16 |     w <= 1;                           //~ ERROR VA0801
+   |     ^
+
+error[VA1400]: the analog operator `ddt` is not allowed in a digital process (LRM 4.5, 7.3)
+  --> tests/mixed/rules.vams:17:10
+   |
+17 |     q <= ddt(x);                      //~ ERROR VA1400
+   |          ^^^^^
+
+error[VA1400]: a contribution statement belongs to an analog block, not to a digital process (LRM 7.3)
+  --> tests/mixed/rules.vams:18:5
+   |
+18 |     I(a) <+ 1.0;                      //~ ERROR VA1400
+   |     ^^^^^^^^^^^
+
+error[VA1400]: a digital event control cannot wait on `a`, a net of a continuous discipline (LRM 7.3.5): use an analog event such as `cross` or `above`
+  --> tests/mixed/rules.vams:21:20
+   |
+21 |   always @(posedge a) q <= 0;         //~ ERROR VA1400
+   |                    ^
+
+error[VA1400]: a digital event control cannot wait on `x`, a variable the analog block assigns outside an analog event statement (LRM 7.3.6.1, 8.5.1): use an analog event such as `cross` or `above`
+  --> tests/mixed/rules.vams:22:12
+   |
+22 |   always @(x) q <= 1;                 //~ ERROR VA1400
+   |            ^
+
+error[VA1401]: variable `x` is assigned in both the analog and the digital context (LRM 7.3)
+  --> tests/mixed/rules.vams:25:5
+   |
+23 |   initial x = 2.0;
+   |           - and in the digital context here
+  ...
+25 |     x = V(a);                         //~ ERROR VA1401
+   |     ^ assigned in the analog context here
+

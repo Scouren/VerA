@@ -1,0 +1,26 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+device vsource at 300.15 K, 3 of 3 terminals connected
+  instance parameter vdc = 1.5
+  instance parameter rs = 1e+01
+  instance parameter l = 0.001
+  instance parameter $mfactor = 1
+  model parameter vdc = 1.5
+  model parameter rs = 1e+01
+  model parameter l = 0.001
+eval(flags 35023) returned 0
+  node a: V = 0.7, I = 0.002, Q = 0
+  node b: V = 0.2, I = -0.0023, Q = 0
+  node c: V = 0.1, I = -0.001, Q = 0
+  node I(a,b): V = 0.002, I = -1.02, Q = -2e-06
+  node I(c): V = -0.001, I = 0.1, Q = 0
+  d(a)/dV(I(a,b)): dI = 1
+  d(b)/dV(b): dI = 0.001
+  d(b)/dV(I(a,b)): dI = -1
+  d(b)/dV(I(c)): dI = 0.5
+  d(c)/dV(I(c)): dI = 1
+  d(I(a,b))/dV(a): dI = 1
+  d(I(a,b))/dV(b): dI = -1
+  d(I(a,b))/dV(I(a,b)): dI = -1e+01 dQ = -0.001
+  d(I(c))/dV(c): dI = 1
+  d(I(c))/dV(I(c)): dI = 0
+checks: 175 passed, 0 failed

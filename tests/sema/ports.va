@@ -1,0 +1,8 @@
+//@ stage: sema
+`include "disciplines.vams"
+module ports(a, b, c);                //~ ERROR VA0312
+                                      //~| ERROR VA0313
+  inout a, b;
+  input d;                            //~ ERROR VA0314
+  electrical a, b;
+endmodule

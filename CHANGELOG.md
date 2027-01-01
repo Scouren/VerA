@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## v0.30.0 — 2026-12-31
+
+VerA is a new program: written again in C++ with LLVM behind it, with one front end for Verilog, Verilog-A and Verilog-AMS. It replaces the VerA in Zig
+(versions to 0.23, below; they stay installable: `tools/install.sh` with their number), and shares no code with it.
+
+**What it makes**
+
+- **Programs**: `--emit=exe` compiles a design or a testbench to a native program that prints what `vera --run` prints. The two are compared byte for byte on every
+  test.
+- **Devices for circuit simulators**: `--emit=osdi` for ngspice, VACASK and others (OSDI 0.3, 0.4, 0.5); `--emit=shared` and `--emit=lib` with a C interface of its own;
+  `--emit=core`, LLVM IR text that a simulator compiles into itself. Kernels for SIMD lanes, and for NVIDIA and AMD graphics cards.
+- **Netlists**: `--emit=rtlil` for Yosys.
+
+**Coming from 0.23**
+
+- There is no Zig output: `--emit-zig`, `lib/contract.zig` and the Zig compiler at run time are gone. A simulator takes one of the three device outputs above.
+- Options have other names: `vera model.va` checks (`--lint`), `--emit=osdi` was `--emit-osdi`, `--emit=rtlil` was `--emit-rtlil`. `vera --help` lists all.
+- Diagnostics are numbered anew (`VA0310`); `vera --explain VA0310` says more.
+- Testbench lines (`//! bias`, `sweep`, `solve`, `time`, ...) are the same language.
+- The releases are for Linux, x86-64 and 64-bit ARM. There are none for macOS, Windows and WebAssembly.
+
+**Conformance**
+
+Of the [VAMS Conformance Suite](https://github.com/Scouren/Conformance-Suite), by its own harness, with the tests of six other projects: 6,700 of 6,733 pass. 13 are decks for a circuit
+simulator. Each of the other 20 wants one of several answers that the standards allow, or breaks a rule of them
+([docs/conformance/suite.md](docs/conformance/suite.md)).
 
 ## v0.23.0 — 2026-11-02
 

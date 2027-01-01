@@ -1,0 +1,15 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+device vres at 300.15 K, 2 of 2 terminals connected
+  instance parameter r = 2e+03
+  instance parameter c = 1e-12
+  instance parameter $mfactor = 2  (given)
+  model parameter r = 2e+03  (given)
+  model parameter c = 1e-12  (given)
+eval(flags 35023) returned 0
+  node p: V = 1, I = 0.001, Q = 2e-12
+  node n: V = 0, I = -0.001, Q = -2e-12
+  d(p)/dV(p): dI = 0.001 dQ = 2e-12
+  d(p)/dV(n): dI = -0.001 dQ = -2e-12
+  d(n)/dV(p): dI = -0.001 dQ = -2e-12
+  d(n)/dV(n): dI = 0.001 dQ = 2e-12
+checks: 83 passed, 0 failed

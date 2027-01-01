@@ -1,0 +1,1 @@
+batch: none (a statement the batch does not run (a timing control, a task or system task call, fork, disable, force ...))

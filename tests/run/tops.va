@@ -1,0 +1,44 @@
+//@ args: --run
+// LRM 6.2.1: every module that nobody instantiates is a top-level module, and a run simulates them all,
+// as one design. The testbench's lines are of the last one with analog behaviour that has the nets they
+// name (`drain`); of another one they say its name: `V(probe.p)`, `probe.gain`.
+//! bias V(d) = 1.5
+//! bias V(probe.p) = 0.25
+//! param r = 2
+//! param probe.gain = 8
+//! solve
+`include "disciplines.vams"
+module probe(p);
+  inout p;
+  electrical p, mid;
+  parameter real gain = 1;
+  analog begin
+    I(mid) <+ (V(mid) - gain * V(p)) / 1k;
+    $strobe("%m: V(mid) = %g", V(mid));
+  end
+endmodule
+module half(a);
+  inout a;
+  electrical a;
+  parameter real v = 3;
+  analog begin
+    V(a) <+ v / 2;
+    $strobe("%m: V(a) = %g", V(a));
+  end
+endmodule
+module drain(d);
+  inout d;
+  electrical d, x;
+  parameter real r = 1;
+  half u(x);
+  analog begin
+    I(d) <+ V(d, x) / r;
+    $strobe("%m: V(d) = %g, V(x) = %g", V(d), V(x));
+  end
+endmodule
+module note;
+  initial_only u();
+endmodule
+module initial_only;
+  analog initial $display("%m");
+endmodule

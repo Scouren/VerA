@@ -1,0 +1,5 @@
+$ vera --run pnjlim.va
+limit[0] V(ai) got=0.794794 want=0.794794 ok=1
+limit[0] converged got=0 want=0 ok=1
+limit[1] V(ai) got=0.9 want=0.9 ok=1
+limit[1] converged got=1 want=1 ok=1

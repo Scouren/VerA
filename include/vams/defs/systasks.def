@@ -1,0 +1,59 @@
+// System tasks: the `$name(args);` statements of IEEE 1364-2005 clause 17 and LRM
+// clause 9. Language-neutral: analog and digital sema resolve a task enable through this
+// table, and the analog and the digital IR carry the same id.
+//
+// SYSTASK(Name, "spelling", minArgs, maxArgs, Kind, Radix, Context)
+//   maxArgs 255 = any number.
+//   Kind
+//     Display    prints its arguments (1364 17.1.1, LRM 9.4): a string literal is a format
+//                string, anything else is printed in the default format of its type
+//     Severity   $fatal, $error, $warning, $info (LRM 9.7.3): a display task with a severity
+//     Control    $finish, $stop (LRM 9.7.1, 9.7.2)
+//     Solver     advice to the analog solver that changes no value: $discontinuity, $bound_step (LRM 9.17)
+//     FileDisplay  a display task whose first argument is the file descriptor (LRM 9.5.2)
+//     FileControl  $fclose, $fflush (LRM 9.5)
+//   Radix: the default format of an integer argument without a conversion (`d`, `b`, `o`, `h`).
+//   Context: where LRM 9.2 (tables 9-1 to 9-17) allows the task: Both, Analog (analog
+//   blocks only: not part of Verilog) or Digital (digital processes only: not part of
+//   Verilog-A).
+//
+// What a task *does* is not in this table: the analog reference interpreter
+// (src/ir/amir_eval.cpp, case AOp::SysTask) and the digital simulator each give it its
+// timing ($strobe at the end of a step, $monitor on change, ...). The text it prints is
+// one function for both: formatDisplay in sim/format.h.
+#ifndef SYSTASK
+#define SYSTASK(name, spelling, minArgs, maxArgs, kind, radix, context)
+#endif
+SYSTASK(Display,   "$display",   0, 255, Display,  'd', Both   )
+SYSTASK(DisplayB,  "$displayb",  0, 255, Display,  'b', Digital)
+SYSTASK(DisplayO,  "$displayo",  0, 255, Display,  'o', Digital)
+SYSTASK(DisplayH,  "$displayh",  0, 255, Display,  'h', Digital)
+SYSTASK(Write,     "$write",     0, 255, Display,  'd', Both   )
+SYSTASK(WriteB,    "$writeb",    0, 255, Display,  'b', Digital)
+SYSTASK(WriteO,    "$writeo",    0, 255, Display,  'o', Digital)
+SYSTASK(WriteH,    "$writeh",    0, 255, Display,  'h', Digital)
+SYSTASK(Strobe,    "$strobe",    0, 255, Display,  'd', Both   )
+SYSTASK(StrobeB,   "$strobeb",   0, 255, Display,  'b', Digital)
+SYSTASK(StrobeO,   "$strobeo",   0, 255, Display,  'o', Digital)
+SYSTASK(StrobeH,   "$strobeh",   0, 255, Display,  'h', Digital)
+SYSTASK(Monitor,   "$monitor",   0, 255, Display,  'd', Both   )
+SYSTASK(MonitorB,  "$monitorb",  0, 255, Display,  'b', Digital)
+SYSTASK(MonitorO,  "$monitoro",  0, 255, Display,  'o', Digital)
+SYSTASK(MonitorH,  "$monitorh",  0, 255, Display,  'h', Digital)
+SYSTASK(Debug,     "$debug",     0, 255, Display,  'd', Analog )
+SYSTASK(Fatal,     "$fatal",     0, 255, Severity, 'd', Analog )
+SYSTASK(Error,     "$error",     0, 255, Severity, 'd', Analog )
+SYSTASK(Warning,   "$warning",   0, 255, Severity, 'd', Analog )
+SYSTASK(Info,      "$info",      0, 255, Severity, 'd', Analog )
+SYSTASK(Finish,    "$finish",    0, 1,   Control,  'd', Both   )
+SYSTASK(Discontinuity, "$discontinuity", 0, 1, Solver, 'd', Analog )
+SYSTASK(BoundStep, "$bound_step", 1, 1,  Solver,   'd', Analog )
+SYSTASK(Fdisplay,  "$fdisplay",  1, 255, FileDisplay, 'd', Both )
+SYSTASK(Fwrite,    "$fwrite",    1, 255, FileDisplay, 'd', Both )
+SYSTASK(Fstrobe,   "$fstrobe",   1, 255, FileDisplay, 'd', Both )
+SYSTASK(Fmonitor,  "$fmonitor",  1, 255, FileDisplay, 'd', Both )
+SYSTASK(Fdebug,    "$fdebug",    1, 255, FileDisplay, 'd', Analog )
+SYSTASK(Fclose,    "$fclose",    1, 1,   FileControl, 'd', Both )
+SYSTASK(Fflush,    "$fflush",    0, 1,   FileControl, 'd', Both )
+SYSTASK(Stop,      "$stop",      0, 1,   Control,  'd', Both   )
+#undef SYSTASK

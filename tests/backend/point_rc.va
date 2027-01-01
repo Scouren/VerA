@@ -1,0 +1,15 @@
+//@ check: backend
+//@ eval: a=1.25 b=-0.5
+// An executable is built with the LLVM back end, run at this point, and every
+// contribution and Jacobian entry is compared with the AMIR interpreter.
+`include "disciplines.vams"
+module rc(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real r = 3.3k from (0:inf);
+  parameter real c = 4.7n from [0:inf);
+  analog begin
+    I(a, b) <+ V(a, b) / r;
+    I(a, b) <+ ddt(c * V(a, b)) * (1.0 + 0.01 * V(a, b));
+  end
+endmodule

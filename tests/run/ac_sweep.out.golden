@@ -1,0 +1,26 @@
+=== ac_sweep ===
+--- point 0 ---
+  x[a] = 0.000000e0
+  x[b] = 0.000000e0
+  x[idt$0] = 0.000000e0
+op: stim=0 static=1 ac=1
+  res[a] = 0.000000e0
+    d res[a]/d x[a] = 1.000000e-3
+  res[b] = 0.000000e0
+    d res[b]/d x[a] = -1.000000e0
+    d res[b]/d x[b] = 1.000000e0
+    d res[b]/d x[idt$0] = 5.000000e-1
+  res[idt$0] = 0.000000e0
+--- ac f = 0 ---
+  x[a] = (1.000000e3, -0.000000e0)
+  x[b] = (1.000000e3, -0.000000e0)
+  x[idt$0] = (0.000000e0, 0.000000e0)
+--- ac f = 1000 ---
+  x[a] = (5.000000e2, -5.000000e2)
+  x[b] = (4.996071e2, -5.003925e2)
+  x[idt$0] = (-0.000000e0, 0.000000e0)
+acdyn (a,a) f=1k re got=0 want=0 ok=1
+acdyn (a,a) f=1k im got=0.001 want=0.001 ok=1
+acdyn (b,a) f=1M re got=-0.7071067811865476 want=-0.7071067811865476 ok=1
+acdyn (b,a) f=1M im got=0.7071067811865475 want=0.7071067811865476 ok=1
+acstim[0] got=(gnd,a) name=ac ok=1

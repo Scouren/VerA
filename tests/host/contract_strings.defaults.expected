@@ -1,0 +1,22 @@
+model strs  abi 22  version vera-contract-0.22.0  compatible 1
+flags needs-env one-by-one
+unknowns 1 (ports 1)
+  0 p potential port abstol 1e-06
+params 6
+  0 a real default 1
+  1 b real default 2 range (0:10)
+  2 n integer default 7
+  3 m integer default 14
+  4 mode string default "slow"
+  5 label string default "slow"
+entries 1
+  (p, p) G:param
+charge sites 0
+limits 0
+collapsible 0
+noise 0
+ac 0
+ac_dyn 0 (0 sites)
+opvars 0
+display: a=1 b=2 m=14 mode=slow label=slow
+status 0

@@ -1,0 +1,9 @@
+$ vera --run --param r=0 resistor.va
+=== resistor ===
+error[VA0403]: value 0 of parameter `r` is outside its declared range (0:inf)
+(exit 1)
+$ sed 's/(0:inf)/[0:inf)/; s/, V(n) = 0//' resistor.va > short.va
+$ vera --run --param r=0 short.va | grep '^  x'
+  x[p] = 1.000000e0
+  x[n] = 1.000000e0
+  x[I(p,n)] = 0.000000e0

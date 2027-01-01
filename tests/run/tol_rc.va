@@ -1,0 +1,20 @@
+//@ args: --run
+// Step control (`//! tolerance`, LRM 8.3.2): the charging of 1 nF through 1 kohm against its closed form, at every point.
+//! solve
+//! print none
+//! tolerance reltol=1e-3
+//! time 0.0, 5e-07, 1e-06, 1.5e-06, 2e-06, 2.5e-06, 3e-06, 3.5e-06, 4e-06, 4.5e-06, 5e-06
+`include "disciplines.vams"
+module tol_rc();
+  electrical a;
+  ground g;
+  electrical g;
+  real worst;
+  integer points;
+  analog begin
+    I(a, g) <+ 1e-9 * ddt(V(a, g)) + (V(a, g) - ($abstime > 0 ? 1.0 : 0.0)) / 1e3;
+    worst = max(worst, abs(V(a) - (1.0 - exp(-$abstime / 1e-6))));
+    points = points + 1;
+    if ($abstime == 5e-06) $strobe("error ok=%0d points ok=%0d", worst < 8e-4, points < 75);
+  end
+endmodule

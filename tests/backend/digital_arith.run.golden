@@ -1,0 +1,5 @@
+t=0 a=0 b=0 c=0 sum=0 carry=0 eq=1 any=1 pick=0 quot=x
+t=1 a=1 b=1 c=0 sum=0 carry=1 eq=1 any=1 pick=1 quot=x
+t=2 a=1 b=1 c=1 sum=1 carry=1 eq=1 any=1 pick=1 quot=0
+t=3 a=0 b=1 c=1 sum=0 carry=1 eq=0 any=1 pick=0 quot=1
+t=4 a=0 b=0 c=0 sum=0 carry=0 eq=1 any=1 pick=0 quot=x

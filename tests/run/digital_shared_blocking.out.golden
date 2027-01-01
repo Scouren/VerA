@@ -1,0 +1,9 @@
+0 3 6 0f
+3 6 18 0c
+6 9 36 09
+9 12 60 06
+12 15 96 03
+15 18 144 00
+127 130 50032 70 f2
+--- diagnostics ---
+$finish in tb at time 20070 (time unit 1s)

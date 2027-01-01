@@ -1,0 +1,29 @@
+//@ stage: parse
+// One run reports every syntax error: after each one the parser re-synchronises.
+module first(a, b)                    //~ ERROR VA0201
+  real x                              //~ ERROR VA0201
+  real y;
+  analog begin
+    x = (1 + 2;                       //~ ERROR VA0201
+    y = 3 * ;                         //~ ERROR VA0202
+    x = pow(1, 2;                     //~ ERROR VA0201
+    I(a, b) 5;                        //~ ERROR VA0201
+    if (x > 0 y = 1;                  //~ ERROR VA0201
+    y = 2                             //~ ERROR VA0201
+  end
+endmodule
+real stray;                           //~ ERROR VA0203
+module second;
+  x = 1;                              //~ ERROR VA0204
+  + ;                                 //~ ERROR VA0204
+  parameter = 3;                      //~ ERROR VA0201
+  analog begin
+    else y = 1;                       //~ ERROR VA0205
+  end
+endmodule
+module third;
+  analog begin
+    z = ;                             //~ ERROR VA0202
+// The file ends inside the block and the module: both are reported at the end of file.
+//~? ERROR VA0201 expected `end`
+//~? ERROR VA0201 expected `endmodule`

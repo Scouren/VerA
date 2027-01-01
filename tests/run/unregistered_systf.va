@@ -1,0 +1,21 @@
+//@ args: --run
+// A `$name` no standard defines and no VPI application registered (LRM 2.8.3, 12.32):
+// warning VA0636 at each call site; a function's value is 0.0, a task enable does nothing
+// and the block runs on past it.
+//! analysis static
+`include "disciplines.vams"
+module unregistered_systf(p);
+  inout p;
+  electrical p;
+  real e, curr;
+  integer seq;
+  analog begin
+    seq = 1;
+    curr = 5.0;
+    e = 1.0 + $p03_env(V(p), 2.0);
+    $resistor(curr, V(p), 1k);
+    seq = seq + 2;
+    $strobe("e=%g curr=%g seq=%0d", e, curr, seq);
+    I(p) <+ V(p);
+  end
+endmodule

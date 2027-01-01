@@ -1,0 +1,6 @@
+$ vera --run thermal.va
+I(p,n) = 0.001 A
+noise generators got=1 want=1 ok=1
+noise [0] got=thermal(p,n)#0 want=thermal(p,n)#0 ok=1
+noise [0] name got=thermal want=thermal ok=1
+noise [0] white got=1.6576087501799998e-23 want=1.65760875018e-23 ok=1

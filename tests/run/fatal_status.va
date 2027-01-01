@@ -1,0 +1,14 @@
+//@ args: --run
+//@ exit: 2
+// $fatal's finish number is the exit status of the run (LRM 9.7.3), interpreted or compiled.
+//! print none
+//! sweep V(p) = 1, 2
+`include "disciplines.vams"
+module fatal_status(p);
+  inout p; electrical p;
+  analog begin
+    I(p) <+ V(p);
+    $strobe("V=%g", V(p));
+    if (V(p) > 1.5) $fatal(2, "giving up");
+  end
+endmodule

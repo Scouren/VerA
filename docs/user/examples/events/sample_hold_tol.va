@@ -1,0 +1,23 @@
+// sample_hold.va with a tolerance: cross(expr, dir, time_tol) asks for a time
+// point within time_tol after the crossing (LRM 5.10.3.1). V(clk) is a
+// straight line from 0 V at 1 us to 1 V at 2 us, so it passes 0.5 V at 1.5 us,
+// where V(in) = 0.15 V. With time_tol = 1 ns the event is at most 1 ns late,
+// in which V(in) moves by 0.1 mV.
+//! time 0, 1u, 2u, 3u, 4u
+//! wave V(clk) = 0, 0, 1, 1, 0
+//! wave V(in) = 0, 0.1, 0.2, 0.3, 0.4
+//! print none
+`include "disciplines.vams"
+
+module sample_hold_tol(in, clk, out);
+  input in, clk;
+  output out;
+  electrical in, clk, out;
+  real held;
+  analog begin
+    @(cross(V(clk) - 0.5, +1, 1n))
+      held = V(in);
+    V(out) <+ held;
+    $strobe("t = %g  V(clk) = %g  V(in) = %g  held = %g", $abstime, V(clk), V(in), held);
+  end
+endmodule

@@ -1,0 +1,29 @@
+//@ args: --run
+// Four-state values in an analog block (LRM 7.3.2): `===`, `!==` and case labels see the
+// x and z of a discrete value (its two planes); casez and casex ignore z, and x and z.
+//! print none
+//! time 0, 10n, 30n, 50n
+`timescale 1ns/1ns
+`include "disciplines.vams"
+module four_state(p);
+  inout p; electrical p;
+  reg d;
+  real r1, r2, r3;
+  initial begin
+    d = 1'b1;
+    #20 d = 1'bx;
+    #20 d = 1'bz;
+  end
+  analog begin
+    case (d)
+      1'b1: r1 = 1;
+      1'bx: r1 = 2;
+      1'bz: r1 = 3;
+      default: r1 = 0;
+    endcase
+    casez (d) 1'b0: r2 = 1; default: r2 = 0; endcase
+    r3 = (d !== 1'bx) ? 1 : 0;
+    $strobe("t=%g case=%g casez=%g notx=%g", $abstime, r1, r2, r3);
+    I(p) <+ V(p);
+  end
+endmodule

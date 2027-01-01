@@ -1,0 +1,9 @@
+//@ args: --emit=rtlil
+//@ exit: 1
+// A Verilog-A input has no digital part at all.
+`include "disciplines.vams"
+module res(p, n);
+  inout p, n;
+  electrical p, n;
+  analog I(p, n) <+ V(p, n) / 1000.0;
+endmodule

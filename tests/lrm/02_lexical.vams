@@ -1,0 +1,159 @@
+//@ check: cases
+// Verilog-AMS LRM 2.4: lexical conventions.
+// Every expected value follows from the rule or from the closed form, not from a run.
+`define D(n,g,w) $display("%s ok=%0d got=%g want=%g t=%g", n, (((g)-(w)) < 1e-9 && ((w)-(g)) < 1e-9) ? 1 : 0, (g), (w), $realtime);
+`include "disciplines.vams"
+`include "constants.vams"
+`define C(n,g,w,t) $strobe("%s ok=%0d got=%.12g want=%.12g", n, (abs((g)-(w)) <= (t)) ? 1 : 0, (g), (w));
+
+//= ff_ws ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; real x;
+analog begin x = 3; `C("a",x,3,0) end endmodule
+
+//= num_forms ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; integer x;
+`define SZ 8
+`define BS 'h
+`define DG a5
+analog begin
+ x = `SZ `BS `DG; `C("macro3",x,165,0)
+ `C("o",1,1,0)
+end endmodule
+
+//= num_forms2 ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; integer x;
+`define SZ 8
+`define BS 'h
+`define DG a5
+analog begin
+ x = `SZ `BS `DG; `C("macro3",x,165,0)
+ x = 8 'h ff; `C("spaces",x,255,0)
+ x = 8'shff; `C("signed",x,-1,0)
+ x = 4'shf; `C("signed4",x,-1,0)
+ x = -8'd6; `C("neg",x,-6,0)
+ x = 3'o777; `C("trunc",x,7,0)
+ x = 12'hF_F; `C("und",x,255,0)
+ x = 'hFFFFFFFF; `C("unsz",x,-1,0)
+ x = 27_195_000; `C("und2",x,27195000,0)
+ x = 32'b1111; `C("bin",x,15,0)
+ `C("k",1.5K,1500,0)
+ `C("k2",2k,2000,0)
+ `C("T",1.3T,1.3e12,0)
+ `C("a",7a,7e-18,1e-30)
+ `C("f",1_0.0_1f,1.001e-14,1e-28)
+ `C("exp",1_2E+0_2,1200,0)
+ `C("exp",1.30e-2,0.013,1e-17)
+end endmodule
+
+//= rej_space_scale reject VA0201 -x verilog-a
+module m(p); inout p; electrical p; real x;
+analog x = 1.5 K; endmodule
+
+//= rej_us1 reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; real x;
+analog x = 1._5; endmodule
+
+//= rej_noleading reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; real x;
+analog x = .5; endmodule
+
+//= rej_notrail reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; real x;
+analog x = 9.; endmodule
+
+//= rej_4af reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; integer x;
+analog x = 4af; endmodule
+
+//= rej_szero reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; integer x;
+analog x = 0'h1; endmodule
+
+//= rej_apos_space reject VA0001 -x verilog-a
+module m(p); inout p; electrical p; integer x;
+analog x = 8' hf; endmodule
+
+//= rej_neg_dig reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; integer x;
+analog x = 8'd-6; endmodule
+
+//= rej_scale_exp reject VA0004 -x verilog-a
+module m(p); inout p; electrical p; real x;
+analog x = 1e3k; endmodule
+
+//= rej_nested_cmt reject VA0203 -x verilog-a
+/* a /* b */ c */
+module m(p); inout p; electrical p; real x;
+analog x = 1; endmodule
+
+//= cmt ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; real x;
+// a /* b
+/* // */ analog begin x = /* " */ 1; `C("a",x,1,0) end endmodule
+
+//= str_escapes ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; string s; integer x;
+analog begin
+ s = "a\tb\n\\\"\101\7z"; 
+ `C("eq",s=="a\tb\n\\\"A\007z",1,0)
+ x = "AB"; `C("strint",x,16706,0)
+ x = "ABCDE"; `C("trl",x,32'h42434445,0)
+end endmodule
+
+//= str_nl reject VA0002 -x verilog-a
+module m(p); inout p; electrical p; string s;
+analog begin
+ s = "ab
+c"; end endmodule
+
+//= esc_id ok -x verilog-a
+//! print none
+module \m-1 (p); inout p; electrical p; real \x+y , \analog ;
+analog begin \x+y =2; \analog = 3; `C("a",\x+y ,2,0) `C("b",\analog ,3,0) end endmodule
+
+//= esc_same ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; real abc;
+analog begin \abc = 2; `C("a",abc,2,0) end endmodule
+
+//= upper_kw ok -x verilog-a
+//! print none
+module m(p); inout p; electrical p; real Analog, BEGIN, a$b, _x$;
+analog begin Analog=1; BEGIN=2; a$b=3; _x$=4; `C("a",Analog+BEGIN+a$b+_x$,10,0) end endmodule
+
+//= rej_id_dollar reject VA0201 -x verilog-a
+module m(p); inout p; electrical p; real $x;
+analog $x = 1; endmodule
+
+//= rej_esc_sys reject VA0318 -x verilog-a
+module m(p); inout p; electrical p; 
+analog \$strobe ("x"); endmodule
+
+//= rej_attr_desc reject VA0317 -x verilog-a
+module m(p); inout p; electrical p; (* desc=3 *) real v; analog v=1; endmodule
+
+//= rej_attr_units reject VA0317 -x verilog-a
+module m(p); inout p; electrical p; (* units=3 *) parameter real v=1; endmodule
+
+//= rej_attr_op reject VA0317 -x verilog-a
+module m(p); inout p; electrical p; (* op="maybe" *) real v; analog v=1; endmodule
+
+//= rej_attr_op2 reject VA0317 -x verilog-a
+module m(p); inout p; electrical p; (* op *) real v; analog v=1; endmodule
+
+//= rej_attr_mult reject VA0317 -x verilog-a
+module m(p); inout p; electrical p; (* multiplicity="twice" *) real v; analog v=1; endmodule
+
+//= rej_attr_nest reject VA0202 -x verilog-a
+module m(p); inout p; electrical p; (* a = 1 + (* b *) 2 *) real v; analog v=1; endmodule
+
+//= rej_attr_nonconst reject VA0401 -x verilog-a
+module m(p); inout p; electrical p; real w; (* a = w *) real v; analog v=1; endmodule
+
+//= idlen compile -x verilog-a
+module m(p); inout p; electrical p; real aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; endmodule

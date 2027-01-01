@@ -1,0 +1,34 @@
+error[VA0625]: an indirect branch assignment cannot be inside a conditionally executed statement
+ --> tests/sema/indirect.va:9:26
+  |
+9 |     if (V(c) > 0.5) V(p) : V(c) == 0.0;      //~ ERROR VA0625
+  |     -- here
+  |                          ^
+  |
+  = note: an indirect branch assignment is an equation of the system: it holds at every point (LRM 5.6.7)
+
+error[VA0625]: an indirect branch assignment cannot be inside a statement conditional on analysis()
+  --> tests/sema/indirect.va:10:30
+   |
+10 |     if (analysis("ic")) V(n) : V(c) == 0.0;  //~ ERROR VA0625
+   |     -- here
+   |                              ^
+   |
+   = note: an indirect branch assignment is an equation of the system: it holds at every point (LRM 5.6.7)
+
+error[VA0318]: this expression is not allowed in the left side of an indirect assignment's equation (LRM 5.6.7)
+  --> tests/sema/indirect.va:11:12
+   |
+11 |     V(c) : x == 0.0;                          //~ ERROR VA0318
+   |            ^ not a branch probe
+   |
+   = help: write a probe such as `V(in)`, or `ddt(V(in))`, on the left of `==`
+
+error[VA0637]: this branch takes no contribution: it is assigned indirectly (LRM 5.6.7.2)
+  --> tests/sema/indirect.va:13:5
+   |
+12 |     V(p, n) : V(c) == V(p, n);
+   |     ------------------------ the indirect assignment
+13 |     I(p, n) <+ 1u;                            //~ ERROR VA0637
+   |     ^^^^^^^^^^^^^
+

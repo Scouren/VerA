@@ -1,0 +1,9 @@
+--- stderr ---
+error[VA0806]: invalid call of `$random`: a system task has no value; it cannot be used in an expression (it was registered with vpi_register_systf as vpiSysTask)
+ --> tests/vpi/task_as_function.v:8:15
+  |
+8 |   initial x = $random;
+  |               ^^^^^^^
+
+error: `tests/vpi/task_as_function.v`: 1 error
+note: run `vera --explain VA0806` for a detailed explanation of the first error

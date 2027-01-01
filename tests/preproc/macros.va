@@ -1,0 +1,12 @@
+//@ dump: pp
+// Object-like, function-like and nested macros. Every expanded token is listed with
+// the macro it came from (innermost first).
+`define WIDTH 8
+`define SQ(x) ((x) * (x))
+`define AREA(w, h) (`SQ(w) + h * `WIDTH)
+a = `WIDTH;
+b = `SQ(v + 1);
+c = `AREA(2, 3);
+`undef WIDTH
+`define WIDTH 16
+d = `WIDTH;

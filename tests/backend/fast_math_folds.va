@@ -1,0 +1,20 @@
+//@ dump: kernel
+//@ revisions: exact fast
+//@[exact] args: --target-cpu=x86-64-v3
+//@[fast] args: --target-cpu=x86-64-v3 --fast-math
+// `--fast-math` is also the permission for the AMIR simplifier's inexact folds, in the
+// kernels the back end prepares. `tanh(v) * 0.0` is not 0 for every v under IEEE 754
+// (NaN * 0 is NaN), so the exact kernel keeps the product and its tangents; with
+// --fast-math it folds to 0, `x + 0` to `x`, and the tanh disappears with them.
+`include "disciplines.vams"
+module folds(a, b);
+  inout a, b;
+  electrical a, b;
+  parameter real g = 1m from (0:inf);
+  real v, off;
+  analog begin
+    v = V(a, b);
+    off = tanh(v) * 0.0;
+    I(a, b) <+ g * v + off;
+  end
+endmodule

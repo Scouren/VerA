@@ -1,0 +1,54 @@
+error[VA0808]: port `a`: an input or inout port is a net: only an output port can be a variable (IEEE 1364-2005 12.3.3)
+ --> tests/run/ieee1364_refused.v:7:7
+  |
+7 |   reg a;                                   //~ ERROR VA0808
+  |       ^
+
+error[VA0312]: port `b` has no direction
+ --> tests/run/ieee1364_refused.v:9:22
+  |
+9 | module port_expr({a, b}, c[n]);            //~ ERROR VA0312
+  |                      ^ in a port expression here
+
+error[VA0401]: a select of a port expression is not a constant expression
+ --> tests/run/ieee1364_refused.v:9:28
+  |
+9 | module port_expr({a, b}, c[n]);            //~ ERROR VA0312
+  |                            ^ a constant expression is required here (IEEE 1364-2005 12.3.2)
+
+error[VA0814]: invalid declaration of `reg`: a delay belongs to a net declaration (IEEE 1364-2005 6.1.3, A.2.1.3)
+  --> tests/run/ieee1364_refused.v:21:7
+   |
+21 |   reg #5 d;                                //~ ERROR VA0814
+   |       ^^
+
+error[VA0814]: invalid declaration of `reg`: vectored and scalared belong to a net declaration (IEEE 1364-2005 4.3.2, A.2.1.3)
+  --> tests/run/ieee1364_refused.v:22:7
+   |
+22 |   reg vectored [3:0] v;                    //~ ERROR VA0814
+   |       ^^^^^^^^
+
+error[VA0814]: invalid declaration of `l`: a variable of a task, a function or a block has no declaration assignment (IEEE 1364-2005 6.2.1, A.2.8)
+  --> tests/run/ieee1364_refused.v:24:9
+   |
+24 |     reg l = 1;                             //~ ERROR VA0814
+   |         ^^^^^
+
+error[VA0809]: a specparam is not allowed in a generate block (IEEE 1364-2005 12.4)
+  --> tests/run/ieee1364_refused.v:27:5
+   |
+27 |     specparam s = 1;                       //~ ERROR VA0809
+   |     ^^^^^^^^^^^^^^^
+
+error[VA0301]: redefinition of name `h`
+  --> tests/run/ieee1364_refused.v:29:20
+   |
+29 |   function h(input h); h = 1; endfunction  //~ ERROR VA0301
+   |                    ^ the function's result is a variable of this name (IEEE 1364-2005 10.4.2)
+
+error[VA0301]: redefinition of instance `s`
+  --> tests/run/ieee1364_refused.v:31:8
+   |
+31 |   leaf s[2:3]();                           //~ ERROR VA0301
+   |        ^ already declared in this scope (IEEE 1364-2005 7.1.5, 12.7)
+

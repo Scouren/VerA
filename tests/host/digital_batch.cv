@@ -1,0 +1,60 @@
+// The two-state batch of the digital model (vams_digital.batch_*, ABI 12): 300 copies, one
+// per SIMD lane, against the event-driven four-state model of the same library (the
+// first 16 copies), output by output, wherever that model has no x or z bit.
+// What it covers: an asynchronous reset, if / else and case under per-lane masks, non-
+// blocking writes to parts and to a concatenation, a blocking temporary of a clocked
+// process, a continuous assignment, an always @* block, a clock divided by a flip-flop (an
+// edge the first edge causes), and a lower module instance (ports collapsed or assigned).
+//@ host[batch]: batch 300 200
+//@ host[odd]: batch 13 50
+`timescale 1ns/1ns
+module stage(input clk, input [7:0] d, output reg [7:0] q);
+  always @(posedge clk) q <= d ^ {q[6:0], q[7]};
+endmodule
+module dut(clk, rst, a, b, sel, acc, lf, mux, slow, hi, lo, st);
+  input clk, rst;
+  input [15:0] a, b;
+  input [1:0] sel;
+  output [15:0] acc;
+  output [31:0] lf;
+  output [15:0] mux;
+  output [7:0] slow;
+  output [3:0] hi, lo;
+  output [7:0] st;
+  reg [15:0] acc;
+  reg [31:0] lf;
+  reg [15:0] mux;
+  reg [7:0] slow;
+  reg [3:0] hi, lo;
+  reg div;
+  reg [15:0] t;
+  wire [15:0] sum = a + b;
+  always @(posedge clk or posedge rst)
+    if (rst) begin
+      acc <= 0;
+      lf <= 32'h1;
+      div <= 0;
+      {hi, lo} <= 8'h5a;
+    end else begin
+      t = acc ^ sum;
+      case (sel)
+        2'd0: acc <= acc + a;
+        2'd1: acc <= acc - b;
+        2'd2: acc <= t >> 1;
+        default: acc <= {acc[7:0], acc[15:8]};
+      endcase
+      lf <= {lf[30:0], lf[31] ^ lf[21] ^ lf[1] ^ lf[0]};
+      div <= ~div;
+      if (a[0]) {hi, lo} <= {lo, hi};
+      else lo[1:0] <= b[1:0];
+    end
+  always @* begin
+    mux = sum;
+    if (sel == 2'd3) mux = a & b;
+    else if (sel[0]) mux = ~sum;
+  end
+  always @(posedge div or posedge rst)
+    if (rst) slow <= 0;
+    else slow <= slow + 1;
+  stage s(.clk(clk), .d(acc[7:0]), .q(st));
+endmodule

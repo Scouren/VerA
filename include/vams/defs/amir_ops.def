@@ -1,0 +1,91 @@
+// AMIR: the analog mid-level IR. SSA over a control-flow graph; one fixed 16-byte
+// instruction {op u8, type u8, flags u16, a u32, b u32, c u32}.
+//
+// AOP(Name, "mnemonic", A, B, C, Flags)
+// Operand schema (see ir/ir_core.h):
+//   X none        V value (instruction id)       O optional value
+//   L block       R instruction reference (not a value use)
+//   K constant-table index   P parameter   N net or ground   B built-in
+//   S state slot  T system task  U raw flags  F branch-flow unknown
+//   M memory variable
+// Flags: Pure (no side effect: may be merged and removed), Effect, Term (ends a block),
+//        Value (produces a value but is not pure: never merged, never removed).
+//
+// The first four rows are the control-flow core and must be identical, in this order,
+// in every dialect (a static_assert checks it): the generic verifier, printer, DCE and
+// dominator tree rely on it.
+#ifndef AOP
+#define AOP(name, mnemonic, a, b, c, flags)
+#endif
+AOP(Phi,              "phi",               V, V, X, Pure)
+AOP(Br,               "br",                L, X, X, Term)
+AOP(CondBr,           "condbr",            V, L, L, Term)
+AOP(Ret,              "ret",               X, X, X, Term)
+AOP(Const,            "const",             K, X, X, Pure)
+AOP(Param,            "param",             P, X, X, Pure)
+AOP(Potential,        "potential",         N, N, X, Pure)    // V(pos, neg): an unknown of the system
+AOP(SysQuery,         "sys",               B, X, X, Pure)    // $temperature, $vt, $abstime
+AOP(Ddt,              "ddt",               V, S, X, Pure)    // time derivative; S = its state slot
+AOP(Neg,              "neg",               V, X, X, Pure)
+AOP(LogNot,           "not",               V, X, X, Pure)
+AOP(BitNot,           "bitnot",            V, X, X, Pure)
+AOP(IntToReal,        "itor",              V, X, X, Pure)
+AOP(RealToInt,        "rtoi",              V, X, X, Pure)
+AOP(Add,              "add",               V, V, X, Pure)
+AOP(Sub,              "sub",               V, V, X, Pure)
+AOP(Mul,              "mul",               V, V, X, Pure)
+AOP(Div,              "div",               V, V, X, Pure)
+AOP(Mod,              "mod",               V, V, X, Pure)
+AOP(Pow,              "pow",               V, V, X, Pure)
+AOP(CmpLt,            "lt",                V, V, X, Pure)
+AOP(CmpLe,            "le",                V, V, X, Pure)
+AOP(CmpGt,            "gt",                V, V, X, Pure)
+AOP(CmpGe,            "ge",                V, V, X, Pure)
+AOP(CmpEq,            "eq",                V, V, X, Pure)
+AOP(CmpNe,            "ne",                V, V, X, Pure)
+AOP(LogAnd,           "and",               V, V, X, Pure)
+AOP(LogOr,            "or",                V, V, X, Pure)
+AOP(BitAnd,           "bitand",            V, V, X, Pure)
+AOP(BitOr,            "bitor",             V, V, X, Pure)
+AOP(BitXor,           "bitxor",            V, V, X, Pure)
+AOP(Select,           "select",            V, V, V, Pure)
+AOP(Call,             "call",              B, V, O, Pure)
+AOP(ContribFlow,      "contrib_flow",      N, N, V, Effect)  // I(pos, neg) <+ value
+AOP(ContribPotential, "contrib_potential", N, N, V, Effect)  // V(pos, neg) <+ value
+// Residual/Jacobian layer, produced by the autodiff pass:
+AOP(JacResist,        "jac_resist",        R, N, V, Effect)  // d(contribution R) / dV(net N), resistive part
+AOP(JacReact,         "jac_react",         R, N, V, Effect)  // ... reactive part (the tangent that went through ddt)
+// What the reference interpreter (src/ir/amir_eval.cpp, AmirMachine) executes and the
+// kernels of the back end do not compile yet (amirKernelGap names the first one found):
+AOP(FlowUnknown,      "flow",              F, X, X, Pure)    // the flow of a branch that is an unknown of the system (AmirModule::flows)
+AOP(FlowProbe,        "flow_probe",        N, N, X, Pure)    // I(pos, neg) of a flow source: everything contributed to the branch in this evaluation
+AOP(ContribKeyed,     "contrib_keyed",     U, U, V, Effect)  // a contribution to keyed branch A (AmirModule::keyed): B = 1 flow, 0 potential; C = value
+AOP(FlowProbeKeyed,   "flow_probe_keyed",  U, X, X, Pure)    // the flow of keyed branch A, a flow source: everything contributed to it in this evaluation
+AOP(ContribIndirect,  "contrib_indirect",  N, N, V, Effect)  // V(pos, neg) : f == g (LRM 5.6.7): the branch's flow unknown has the equation value = f - g = 0
+AOP(CallN,            "calln",             B, O, X, Value)   // a built-in of any arity over an argument list (class MathN, SysFunc, Noise); Value: $simparam can fail, so a call is never removed
+AOP(CallOp,           "callop",            B, O, S, Value)   // an analog operator or event function with its state slot: idt, transition, cross, ...
+AOP(Load,             "load",              M, O, X, Value)   // a memory variable (AmirModule::memory), optionally indexed
+AOP(Store,            "store",             M, O, V, Effect)  // memory variable, optional index, value
+AOP(Arg,              "arg",               V, O, U, Pure)    // one cell of an argument list: value, the rest of the list, format class (ir/amir.h, argclass)
+AOP(SysTask,          "systask",           T, O, X, Effect)  // $strobe(...), $finish, ...: the task and its argument list
+// Parameter set-up code (AmirModule::setup, run once per card before any evaluation):
+AOP(ParamIn,          "param_in",          P, X, X, Pure)    // the value the card gives parameter P (meaningful where $param_given(P))
+AOP(ParamSet,         "param_set",         P, V, X, Effect)  // parameter P takes value V; a later `param P` reads it
+AOP(ParamCheck,       "param_check",       P, V, X, Effect)  // V == 0: the card is refused, parameter P is outside its declared range
+// Type::Long (64-bit integers, the bits in the double slot; base/int_semantics.h). Every
+// arithmetic, comparison and logic op above also takes type Long: its operands are then
+// Long and so is its result (a comparison yields Long 0 or 1).
+AOP(Shl,              "shl",               V, V, X, Pure)    // Long: a << b (b unsigned; 64 or more: 0)
+AOP(LShr,             "lshr",              V, V, X, Pure)    // Long: a >> b, zeros shifted in
+AOP(AShr,             "ashr",              V, V, X, Pure)    // Long: a >> b, the sign shifted in
+AOP(UDiv,             "udiv",              V, V, X, Pure)    // Long: a / b, both unsigned (b 0: 0)
+AOP(UMod,             "umod",              V, V, X, Pure)    // Long: a % b, both unsigned (b 0: 0)
+AOP(Cvt,              "cvt",               V, X, X, Pure)    // the operand's value in this type: Integer <-> Long (sign-extended / low 32 bits), Long <-> Real (rounded, saturating)
+AOP(Bitcast,          "bitcast",           V, X, X, Pure)    // Real <-> Long: the same 64 bits ($realtobits, $bitstoreal)
+// Has a value changed, for every purpose: 1 where A and B are the same bits and so are their derivatives (NaN is
+// itself, -0.0 is not 0.0). What a kernel without derivatives leaves out of it, nothing there reads.
+AOP(Same,             "same",              V, V, X, Pure)
+// 0, with the derivative along net C that value A has along net B: a small-signal evaluation in real numbers, whose
+// imaginary parts are derivatives along nets of their own (src/backend/reroll_point.cpp).
+AOP(Turn,             "turn",              V, N, N, Pure)
+#undef AOP

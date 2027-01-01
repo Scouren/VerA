@@ -1,0 +1,11 @@
+t=0 a=0 b=0 sel=0 y=1
+t=0 a=0 b=0 sel=0 y=1
+t=1 a=1 b=0 sel=0 y=1
+t=2 a=1 b=1 sel=0 y=1
+t=2 a=1 b=1 sel=0 y=1
+t=2 a=1 b=1 sel=0 y=1
+t=3 a=0 b=1 sel=0 y=0
+t=3 a=0 b=1 sel=0 y=0
+t=4 a=0 b=0 sel=1 y=0
+t=5 a=1 b=0 sel=1 y=1
+t=5 a=1 b=0 sel=1 y=1

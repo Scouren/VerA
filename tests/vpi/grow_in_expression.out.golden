@@ -1,0 +1,15 @@
+lvalue index    0000001f 0000000f
+                0000001f 0000000f
+index           00000002
+operand         6 01 01
+element         55 02
+concatenation   000000010000000500000003 03
+condition       yes 04
+case            1 05
+lvalue index    0000001f 0000000f 06
+force           00000002 07
+callback        b=05 a=01 09 09
+                v=06
+                b=09 v=0a
+instances       1 2
+grow_in_expression: 944 checks, 0 failed

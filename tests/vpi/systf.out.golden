@@ -1,0 +1,10 @@
+$show #1 in systf: vpiReg=5 vpiOperation=7 vpiConstant/6=1952807028 (empty) vpiRealVar=0
+sum=8
+half=2.5
+wide=8000000001
+first=10 n=0
+$show #2 in systf: vpiReg=5
+$show #3 in systf: vpiReg=5
+$show #4 in systf.s1: vpiConstant/1=1
+$show #5 in systf.s2: vpiConstant/1=1
+systf: 48 checks, 0 failed

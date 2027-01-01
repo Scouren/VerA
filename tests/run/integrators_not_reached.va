@@ -1,0 +1,27 @@
+//@ args: --run --param kind=2
+// An idt without an initial condition and a filter with a pole at DC (LRM 4.5.4, 4.5.11) under conditions that a card
+// decides: the net of a call that is not reached rests at 0, so that every net has an equation. kind = 2: the loop
+// around `f` and `t` makes them 2, the other calls are not reached.
+//! solve
+//! print none
+//! time 0, 1
+//! wave V(in) = 2, 2
+`include "disciplines.vams"
+module integrators_not_reached(in);
+  inout in;
+  electrical in, a, f, t;
+  parameter integer kind = 0;
+  analog begin
+    if (kind == 1) V(a) <+ idt(V(in) - V(a));
+    else if (kind == 3) V(a) <+ laplace_nd(V(in) - V(a), '{2.0}, '{0.0, 1.0});
+    else V(a) <+ 5.0;
+    case (kind)
+      0: V(f) <+ 1.0;
+      1: V(f) <+ idt(V(in) - V(f));
+      2: V(f) <+ laplace_np(V(in) - V(f), '{1.0}, '{0.0, 0.0});
+      default: V(f) <+ idt(V(in) - V(f)) + 0.0;
+    endcase
+    V(t) <+ kind == 2 ? 3.0 + idt(V(in) - V(t)) : kind == 3 ? 7.0 : 1.0 + idt(V(in) - V(t));
+    $strobe("%.1f: %.6f %.6f %.6f", $abstime, V(a), V(f), V(t));
+  end
+endmodule

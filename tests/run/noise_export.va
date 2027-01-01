@@ -1,0 +1,21 @@
+//@ args: --run
+// `//! noise` (VerA 0.23's export claims) checked against AmirDevice::noise: generators in
+// contribution order, sources by first appearance, densities coeff^2 times the source's,
+// correlation the sign of the product within one source; a table, linear and held at its ends.
+//! analysis noise
+//! bias V(a) = 0.0, V(b) = 0.0, V(c) = 0.0, V(d) = 0.0
+//! noise thermal(a,b)#0 name=shared white=4e-18 corr=3:-1 corr=1:0
+//! noise flicker(a,b)#1 name=fl flicker=1e-20 ef=1.5
+//! noise table(a,b)#2 name=tbl interp=linear points=1.0:1e-18,100.0:1e-20 psd=0.5:1e-18,50.5:5.05e-19,1000.0:1e-20
+//! noise thermal(flowZ28cZ2cdZ29,flowZ28cZ2cdZ29)#0 name=shared white=9e-18 corr=0:-1
+//! print none
+`include "disciplines.vams"
+module m(a, b, c, d);
+  inout a, b, c, d; electrical a, b, c, d;
+  real n;
+  analog begin
+    n = white_noise(1e-18, "shared");
+    I(a, b) <+ V(a, b) / 1k + 2.0 * n + flicker_noise(1e-20, 1.5, "fl") + noise_table('{100.0, 1e-20, 1.0, 1e-18}, "tbl");
+    V(c, d) <+ -3.0 * n;
+  end
+endmodule

@@ -1,0 +1,14 @@
+word 2222, read 0909 0909
+word 2222, read 2222 2222
+over 51 at 16
+over 51 at 25
+over 51 at 34
+over 51 at 43
+over 01 at 52
+over 01
+tb.same 3dcae4c3 ram 4209 5ef1 9030 49c1
+tb.phase 3dcae4c3 ram 4209 5ef1 9030 49c1
+tb.apart a1beee30 ram 4209 e5e5 9030 49c1
+tb.ratio 6dda6aa2 ram bb31 5ef1 8388 95e5
+--- diagnostics ---
+$finish in tb at time 100006 (time unit 1s)

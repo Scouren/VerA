@@ -1,0 +1,15 @@
+//@ stage: sema
+// Indirect branch assignment rules (LRM 5.6.7).
+`include "disciplines.vams"
+module indirect_rules(p, n, c);
+  inout p, n, c;
+  electrical p, n, c;
+  real x;
+  analog begin
+    if (V(c) > 0.5) V(p) : V(c) == 0.0;      //~ ERROR VA0625
+    if (analysis("ic")) V(n) : V(c) == 0.0;  //~ ERROR VA0625
+    V(c) : x == 0.0;                          //~ ERROR VA0318
+    V(p, n) : V(c) == V(p, n);
+    I(p, n) <+ 1u;                            //~ ERROR VA0637
+  end
+endmodule

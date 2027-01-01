@@ -1,0 +1,8 @@
+//@ args: --dump=elab --top=leaf
+// --top picks the module to elaborate from.
+module leaf;
+  parameter integer n = 4;
+endmodule
+module wrapper;
+  leaf #(.n(8)) inner ();
+endmodule

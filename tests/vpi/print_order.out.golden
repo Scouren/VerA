@@ -1,0 +1,11 @@
+1 $display
+vpi_printf
+vpi_mcd_printf
+2 $fdisplay(1)
+3 $fdisplay of STDOUT
+vpi_printf
+vpi_mcd_printf
+4 $write
+vpi_printf
+vpi_mcd_printf
+5 $display

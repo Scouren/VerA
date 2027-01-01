@@ -1,0 +1,9 @@
+$ vera --run flicker.va
+noise generators got=2 want=2 ok=1
+noise [0] got=thermal(p,n)#0 want=thermal(p,n)#0 ok=1
+noise [0] name got=shot want=shot ok=1
+noise [0] white got=3.204352923999999e-22 want=3.204352924e-22 ok=1
+noise [1] got=flicker(p,n)#1 want=flicker(p,n)#1 ok=1
+noise [1] name got=flicker want=flicker ok=1
+noise [1] flicker got=9.999999999999997e-19 want=1e-18 ok=1
+noise [1] ef got=1 want=1 ok=1

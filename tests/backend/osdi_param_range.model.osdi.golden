@@ -1,0 +1,4 @@
+OSDI 0.4 library, 1 descriptor(s) of 352 bytes
+  log[fatal]: model of `ranged`: parameter `r` = -5 is outside its range (0:inf)
+setup_model reported: flags 2 (fatal), 1 error(s)
+  parameter 4 `r` (model) is out of bounds

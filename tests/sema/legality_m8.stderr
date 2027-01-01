@@ -1,0 +1,88 @@
+error[VA0635]: `exp` is a keyword of Verilog-A and Verilog-AMS (Annex B) and cannot be declared
+  --> tests/sema/legality_m8.va:10:8
+   |
+10 |   real exp;                                    //~ ERROR VA0635
+   |        ^^^ a reserved word
+
+error[VA0638]: invalid analog function `f`: its argument `a` has no type
+  --> tests/sema/legality_m8.va:11:24
+   |
+11 |   analog function real f;                     //~ ERROR VA0638
+   |                        ^ declare it `real` or `integer` (LRM 4.7.1)
+
+error[VA0622]: argument `type` of `$fopen` must be one of table 9-24 ("r", "w", "a", "r+", ...)
+  --> tests/sema/legality_m8.va:16:26
+   |
+16 |     fd = $fopen("x.dat", "x");                 //~ ERROR VA0622
+   |                          ^^^
+
+error[VA0308]: type mismatch: expected an integer file descriptor, found a real
+  --> tests/sema/legality_m8.va:18:13
+   |
+18 |     $fwrite(r, "%g", 1.0);                     //~ ERROR VA0308
+   |             ^ a real is not a descriptor
+
+error[VA0308]: type mismatch: expected an integer, found a real
+  --> tests/sema/legality_m8.va:19:16
+   |
+19 |     k = $clog2(8.5);                           //~ ERROR VA0308
+   |                ^^^ argument 1 of `$clog2` is an integer
+
+error[VA0309]: `$limit(..., "pnjlim", ...)` takes 4 argument(s), but 3 were given
+  --> tests/sema/legality_m8.va:20:9
+   |
+20 |     x = $limit(V(p), "pnjlim", 0.025);         //~ ERROR VA0309
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[VA0318]: `$realtime` is not allowed in the analog context
+  --> tests/sema/legality_m8.va:21:9
+   |
+21 |     x = $realtime;                             //~ ERROR VA0318
+   |         ^^^^^^^^^
+   |
+   = help: read `$abstime`
+
+error[VA0604]: `%D` is not a valid format specification: a scan conversion is lower case (LRM 9.5.4)
+  --> tests/sema/legality_m8.va:22:23
+   |
+22 |     k = $sscanf("42", "%D", k);                //~ ERROR VA0604
+   |                       ^^^^
+
+error[VA0622]: argument `degree` of `$discontinuity` must be an integer from -1 up
+  --> tests/sema/legality_m8.va:23:20
+   |
+23 |     $discontinuity(-2);                        //~ ERROR VA0622
+   |                    ^^
+
+error[VA0622]: argument `finish_number` of `$fatal` must be 0, 1 or 2
+  --> tests/sema/legality_m8.va:24:12
+   |
+24 |     $fatal(3, "x");                            //~ ERROR VA0622
+   |            ^
+
+error[VA0622]: argument `max_step` of `$bound_step` must be non-negative
+  --> tests/sema/legality_m8.va:25:17
+   |
+25 |     $bound_step(-1n);                          //~ ERROR VA0622
+   |                 ^^^
+
+error[VA0622]: argument `the unknown` of `ddx` must be the potential of a single node, `V(p)`, or a branch flow
+  --> tests/sema/legality_m8.va:26:19
+   |
+26 |     x = ddx(V(p), V(p, n));                    //~ ERROR VA0622
+   |                   ^^^^^^
+
+warning[VA0208]: a null statement (`;`) in a block is not in the language reference manual
+  --> tests/sema/legality_m8.va:27:5
+   |
+27 |     ;                                          //~ WARN VA0208
+   |     ^ only an `if` arm or a case item may be empty (A.6.4)
+
+error[VA0304]: access function `I` takes one branch, or one or two nets
+  --> tests/sema/legality_m8.va:28:5
+   |
+28 |     I(p, p) <+ 1m;                             //~ ERROR VA0304
+   |     ^^^^^^ both arguments are the net `p`
+   |
+   = note: the two nets of a branch are different ones (LRM 4.4)
+

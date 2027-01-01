@@ -1,0 +1,24 @@
+// What a device publishes to a simulator, asserted one row at a time. The noise
+// density is 4 k T / r = 4 * 1.3806503e-23 * 300.15 / 1000 A^2/Hz, and the
+// capacitor's admittance at 1 kHz is 2 pi 1000 * 1n S.
+//! print none
+//! noise thermal(p,n)#0 name=thermal white=1.6576087502e-23
+//! acdyn (p,p) f=1k re=0 im=6.283185307179586e-6
+//! acdyn (p,n) f=1k re=0 im=-6.283185307179586e-6
+//! abstol p = 1e-6
+//! meta parameter r desc="resistance" units="Ohm"
+//! meta variable i units="A"
+`include "constants.vams"
+`include "disciplines.vams"
+
+module published(p, n);
+  inout p, n;
+  electrical p, n;
+  (* desc = "resistance", units = "Ohm" *) parameter real r = 1k from (0:inf);
+  parameter real c = 1n from (0:inf);
+  (* units = "A" *) real i;
+  analog begin
+    i = V(p, n) / r;
+    I(p, n) <+ i + c * ddt(V(p, n)) + white_noise(4 * `P_K * $temperature / r, "thermal");
+  end
+endmodule

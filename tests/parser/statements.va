@@ -1,0 +1,20 @@
+//@ dump: ast
+`include "disciplines.vams"
+module m(p, n);
+  inout p, n;
+  electrical p, n;
+  real v;
+  analog begin : named
+    v = V(p, n);
+    if (v > 0)
+      I(p, n) <+ v;
+    else if (v < -1) begin
+      I(p, n) <+ -v;
+      ;
+    end else
+      I(p, n) <+ 0;
+    V(p, n) <+ I(p, n) * 2;
+    $strobe("v=%g", v);
+    $finish;
+  end
+endmodule

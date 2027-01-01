@@ -1,0 +1,10 @@
+0 count 0 value 0 r xxxx w xxxx i x
+3 count 0 value 0 r 0101 w 1001 i 41
+$reset in top at time 7
+0 count 1 value 42 r xxxx w xxxx i x
+2 count 1 value 42 r 1010 w 1010 i x
+0 count 2 value 7 r xxxx w xxxx i x
+1 count 2 value 7 r 0000 w 0000 i x
+ends at 7 clk 1
+--- diagnostics ---
+$reset in top with stop_value 0: a batch run has no interactive mode to enter and ends (a nonzero value starts the simulation again)

@@ -1,0 +1,2 @@
+$ vera --run motor.va
+6 rad/s, 0.06 N m

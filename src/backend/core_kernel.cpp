@@ -242,7 +242,8 @@ class CoreKernel : CoreTables {
         "i64 {}], i64 0, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
         "ptr "
         "@core.stamps, ptr @core.generators, ptr @core.fieldValues, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
-        "@core.state, ptr @core.unknownNames, ptr @core.unknownNames, ptr @core.unknownNames, i32 {}, i8 0, i8 0 }}\n",
+        "@core.state, ptr @core.unknownNames, ptr @core.unknownNames, ptr @core.unknownNames, i32 {}, i8 0, i8 0, i8 0 "
+        "}}\n",
         values.at("symbol"), VAMS_CORE_VERSION, text(shape.kernel), counts, k.floating, columns[0], rows[0], columns[1],
         rows[1], seeds, words, k.states.size(), boundingText(bounding), k.states.empty() ? 0 : facts.remembers,
         outputs.size(), stamps.size(), words, VAMS_CORE_NO_STATE);

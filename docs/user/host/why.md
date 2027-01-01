@@ -75,8 +75,8 @@ This resistor takes its current from a table in a file:
 {{#include ../examples/host/refuses.out}}
 ```
 
-The same holds for files, random numbers, string parameters, `ac_stim`,
-`idtmod` and the `zi_*` filters. Events, `transition`, `slew`, `absdelay` and
+The same holds for files, random numbers, string parameters, `ac_stim` and
+`idtmod`. Events, `transition`, `slew`, `absdelay`, the `zi_*` filters and
 `$bound_step` are there, but the work is divided differently: the device says
 what it waits for, and you find the time. Every evaluation is one of a DC
 analysis, and that of the noise one of a noise analysis, so what a source does

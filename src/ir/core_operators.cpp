@@ -116,7 +116,8 @@ class Operators {
     Last,
     Longest,
     Table,
-    Analysis
+    Analysis,
+    Zi
   };
   What whatOf(uint32_t i);
   bool idle(uint32_t timer);
@@ -126,6 +127,12 @@ class Operators {
     std::vector<double> numbers;
   };
   std::optional<Knots> knotsOf(const ir::Inst& call) const;
+  // The vectors of a Z filter: places in its list of arguments, from `first` and `second` on; the sampling period stands at `rest`. Nothing:
+  // the card does not decide them.
+  struct Coefficients {
+    size_t first = 0, firsts = 0, second = 0, seconds = 0, rest = 0;
+  };
+  std::optional<Coefficients> coefficientsOf(const ir::Inst& call) const;
 
   uint32_t write(Writer& w, What what, const ir::Inst& call, const std::vector<uint32_t>& args);
   uint32_t level(Writer& w, uint32_t site, const std::vector<uint32_t>& args, size_t tolerances, uint32_t value);
@@ -141,6 +148,7 @@ class Operators {
   uint32_t transition(Writer& w, const std::vector<uint32_t>& args);
   uint32_t slew(Writer& w, const std::vector<uint32_t>& args);
   uint32_t delay(Writer& w, const std::vector<uint32_t>& args);
+  uint32_t zi(Writer& w, const ir::Inst& call, const std::vector<uint32_t>& args);
   // Whether the analysis, a number of the instance, is one of those that the call `i` names.
   uint32_t analysis(Writer& w, const ir::Inst& call);
   void until(Writer& w, uint32_t t) { atMost(w, places.watch(kCoreUntil, 255, kNever), t); }
@@ -183,6 +191,10 @@ Operators::What Operators::whatOf(uint32_t i) {
     case Builtin::Slew: return What::Slew;
     case Builtin::Absdelay: return What::Delay;
     case Builtin::FinalStep: return What::Last;
+    case Builtin::ZiZp:
+    case Builtin::ZiZd:
+    case Builtin::ZiNp:
+    case Builtin::ZiNd: return coefficientsOf(in) ? What::Zi : What::None;
     default: return What::None;
   }
 }
@@ -215,6 +227,18 @@ std::optional<Operators::Knots> Operators::knotsOf(const ir::Inst& call) const {
     }
   }
   return k;
+}
+
+std::optional<Operators::Coefficients> Operators::coefficientsOf(const ir::Inst& call) const {
+  std::vector<uint32_t> args, first, second;
+  for (const uint32_t cell : argCellsOf(m, call)) args.push_back(m.body.insts[cell].a);
+  FromCard fromCard{m};
+  Coefficients c;
+  c.rest = filterVectors(m, args, fromCard, first, second);
+  if (c.rest == 0 || c.rest >= args.size()) return std::nullopt;
+  c.firsts = first.size(), c.seconds = second.size();
+  c.first = 2, c.second = 3 + c.firsts;
+  return c;
 }
 
 // ---- events ------------------------------------------------------------------------------------
@@ -499,6 +523,122 @@ uint32_t Operators::delay(Writer& w, const std::vector<uint32_t>& args) {
   return w.op(AOp::Potential, firstNet_ + number);
 }
 
+// The product of (1 - r X) over the (re, im) pairs, X = 1/z: ascending powers of X.
+static std::vector<uint32_t> fromRoots(Writer& w, const std::vector<uint32_t>& pairs) {
+  struct Complex {
+    uint32_t re, im;
+  };
+  const uint32_t zero = w.real(0.0);
+  std::vector<Complex> p{{w.real(1.0), zero}};
+  for (size_t k = 0; k + 1 < pairs.size(); k += 2) {
+    std::vector<Complex> q(p);
+    q.push_back({zero, zero});
+    for (size_t i = 0; i < p.size(); ++i) {
+      const uint32_t re = w.sub(w.mul(p[i].re, pairs[k]), w.mul(p[i].im, pairs[k + 1])),
+                     im = w.add(w.mul(p[i].re, pairs[k + 1]), w.mul(p[i].im, pairs[k]));
+      q[i + 1] = {w.sub(q[i + 1].re, re), w.sub(q[i + 1].im, im)};
+    }
+    p.swap(q);
+  }
+  std::vector<uint32_t> out;
+  for (const Complex& c : p) out.push_back(c.re);  // conjugate pairs: the imaginary parts cancel
+  return out;
+}
+
+// zi_*(x, n.., d.., T, tau, t0 [, level]): samples of x at t0 + k T, and the output held, or on a ramp of tau, between them. A sample is taken
+// where a step ends at its time (or a little short of it), and its output is there at once. State: the next sample's number, the ramp, the
+// samples before.
+uint32_t Operators::zi(Writer& w, const ir::Inst& call, const std::vector<uint32_t>& args) {
+  const Coefficients c = *coefficientsOf(call);
+  const Builtin b = static_cast<Builtin>(call.a);
+  const uint32_t zero = w.real(0.0), one = w.real(1.0), never = w.real(kNever), x = args[0];
+  std::vector<uint32_t> num(args.begin() + static_cast<ptrdiff_t>(c.first),
+                            args.begin() + static_cast<ptrdiff_t>(c.first + c.firsts)),
+      den(args.begin() + static_cast<ptrdiff_t>(c.second), args.begin() + static_cast<ptrdiff_t>(c.second + c.seconds));
+  if (b == Builtin::ZiZp || b == Builtin::ZiZd) num = fromRoots(w, num);
+  if (b == Builtin::ZiZp || b == Builtin::ZiNp) den = fromRoots(w, den);
+  if (num.empty()) num = {zero};
+  auto given = [&](size_t k, uint32_t otherwise) {
+    return c.rest + k < args.size() && args[c.rest + k] != kNone32 ? args[c.rest + k] : otherwise;
+  };
+  const uint32_t period = given(0, zero), tau = given(1, zero), t0 = given(2, zero), level = given(3, kNone32);
+  const uint32_t valid = w.both(w.is(AOp::CmpGt, period, zero), w.is(AOp::CmpNe, den[0], zero)),
+                 eps = w.mul(w.real(1e-9), period), reached = w.add(now_, eps);
+
+  // Time stands still: H at z = 1, after the factors (1 - X) that both have. With a pole left there, x = 0 and any level.
+  auto atOne = [&](const std::vector<uint32_t>& p, uint32_t& none) {
+    uint32_t sum = zero, size = zero;
+    for (const uint32_t v : p) sum = w.add(sum, v), size = w.add(size, w.call(Builtin::Abs, v));
+    none =
+        w.is(AOp::CmpLe, w.call(Builtin::Abs, sum), w.mul(w.real(16 * std::numeric_limits<double>::epsilon()), size));
+    return sum;
+  };
+  std::vector<uint32_t> n1(num), d1(den);
+  uint32_t noneN = zero, noneD = zero, atN = atOne(n1, noneN), atD = atOne(d1, noneD);
+  for (size_t round = 1; round < num.size() && round < den.size(); ++round) {
+    const uint32_t common = w.both(noneN, noneD);
+    for (std::vector<uint32_t>* p : {&n1, &d1}) {
+      uint32_t sum = zero;
+      for (size_t k = 0; k < p->size(); ++k) {
+        sum = w.add(sum, (*p)[k]);
+        (*p)[k] = w.choose(common, k + 1 < p->size() ? sum : zero, (*p)[k]);
+      }
+    }
+    atN = atOne(n1, noneN), atD = atOne(d1, noneD);
+  }
+  const uint32_t flat = w.is(AOp::CmpEq, atD, zero);
+  const uint32_t pole = w.both(w.no(noneN), level != kNone32 ? w.either(flat, noneD) : flat);
+  const uint32_t plain = w.mul(w.choose(flat, zero, w.div(atN, w.choose(flat, one, atD))), x),
+                 steady = w.choose(pole, level != kNone32 ? w.add(level, x) : w.real(std::nan("")), plain),
+                 stands = level != kNone32 ? w.choose(pole, level, plain) : steady;
+
+  m.core.sampled = true;
+  const std::string name = own("zi");
+  const uint32_t nextAt = places.variable(name + "next", 0.0), fromAt = places.variable(name + "from", 0.0),
+                 toAt = places.variable(name + "to", 0.0), startAt = places.variable(name + "start", -1.0);
+  std::vector<uint32_t> inAt, outAt;
+  for (size_t k = 1; k < num.size(); ++k) inAt.push_back(places.variable(name + "x" + std::to_string(k), 0.0));
+  for (size_t k = 1; k < den.size(); ++k) outAt.push_back(places.variable(name + "y" + std::to_string(k), 0.0));
+  const uint32_t next = w.load(nextAt), from = w.load(fromAt), to = w.load(toAt), start = w.load(startAt);
+  auto output = [&](uint32_t t, uint32_t f, uint32_t g, uint32_t s) {
+    const uint32_t under =
+        w.both(w.is(AOp::CmpGt, tau, zero), w.both(w.is(AOp::CmpGe, s, zero), w.is(AOp::CmpLt, t, w.add(s, tau))));
+    const uint32_t way = w.div(w.mul(w.sub(g, f), w.call(Builtin::Max, zero, w.sub(t, s))), w.choose(under, tau, one));
+    return w.choose(under, w.add(f, way), g);
+  };
+  const uint32_t at = w.add(t0, w.mul(next, period)), due = w.is(AOp::CmpLe, at, reached);
+  uint32_t sample = w.mul(num[0], x);
+  for (size_t k = 1; k < num.size(); ++k) sample = w.add(sample, w.mul(num[k], w.load(inAt[k - 1])));
+  for (size_t k = 1; k < den.size(); ++k) sample = w.sub(sample, w.mul(den[k], w.load(outAt[k - 1])));
+  sample = w.div(sample, den[0]);
+  const uint32_t from1 = w.choose(due, output(at, from, to, start), from), to1 = w.choose(due, sample, to),
+                 start1 = w.choose(due, at, start), next1 = w.choose(due, w.add(next, one), next);
+  const uint32_t y = w.choose(runs_, output(now_, from1, to1, start1), steady);
+
+  const uint32_t first =
+      w.choose(w.is(AOp::CmpGe, reached, t0),
+               w.add(w.call(Builtin::Floor, w.div(w.sub(reached, t0), w.choose(valid, period, one))), one), zero);
+  const uint32_t number = w.choose(runs_, next1, first), then = w.add(t0, w.mul(number, period)),
+                 end = w.add(start1, tau),
+                 ramp = w.both(w.both(runs_, w.is(AOp::CmpGt, tau, zero)),
+                               w.both(w.is(AOp::CmpGe, start1, zero), w.is(AOp::CmpGt, end, reached)));
+  until(w, w.choose(w.both(valid, w.is(AOp::CmpGt, then, reached)), then, never));
+  until(w, w.choose(w.both(valid, ramp), end, never));
+  // A step over more than one sample: the samples between were never seen.
+  const uint32_t fault = m.core.fault = places.variable("$fault", 0.0);
+  w.store(fault,
+          w.choose(w.both(w.both(w.both(fires_, runs_), valid), w.is(AOp::CmpLe, then, reached)), one, w.load(fault)));
+  auto shift = [&](const std::vector<uint32_t>& line, uint32_t now, uint32_t still) {
+    for (size_t k = line.size(); k-- > 0;)
+      w.store(line[k], w.choose(runs_, w.choose(due, k ? w.load(line[k - 1]) : now, w.load(line[k])), still));
+  };
+  shift(inAt, x, x), shift(outAt, sample, stands);
+  w.store(nextAt, number), w.store(fromAt, w.choose(runs_, from1, stands)), w.store(toAt, w.choose(runs_, to1, stands)),
+      w.store(startAt, w.choose(runs_, start1, w.real(-1.0)));
+  jump(w, w.both(w.both(fires_, runs_), w.both(valid, due)));
+  return w.choose(valid, y, zero);
+}
+
 uint32_t Operators::write(Writer& w, What what, const ir::Inst& call, const std::vector<uint32_t>& args) {
   switch (what) {
     case What::Cross: return cross(w, args);
@@ -509,6 +649,7 @@ uint32_t Operators::write(Writer& w, What what, const ir::Inst& call, const std:
     case What::Transition: return transition(w, args);
     case What::Slew: return slew(w, args);
     case What::Delay: return delay(w, args);
+    case What::Zi: return zi(w, call, args);
     case What::First: return call.b == kNone32 ? w.no(some_) : w.both(w.no(some_), analysis(w, call));
     case What::Analysis: return analysis(w, call);
     case What::Last: {

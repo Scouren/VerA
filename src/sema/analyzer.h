@@ -680,9 +680,6 @@ class Analyzer {
   void applyDefaultTransition(ScratchVec<uint32_t>& ids, uint32_t tok, NodeId n);
   bool argMissing(const BuiltinCall& call, size_t arg, const std::string& name, const char* why);
   bool operatorArgsOk(const BuiltinCall& call);
-  static constexpr bool isZiFilter(Builtin b) {
-    return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd;
-  }
   static constexpr bool isFilter(Builtin b) {
     return isZiFilter(b) || b == Builtin::LaplaceZp || b == Builtin::LaplaceZd || b == Builtin::LaplaceNp ||
            b == Builtin::LaplaceNd;

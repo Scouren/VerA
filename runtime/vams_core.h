@@ -28,7 +28,8 @@ enum {
 /* the flags an evaluation returns, of all its elements */
 /* (1 was: an output is not finite. No entry looks for that: it took small devices a fifth of their time) */
 #define VAMS_CORE_FATAL 2u      /* $fatal, or an evaluation that could not be completed: its outputs are NaN */
-#define VAMS_CORE_LIMITED 4u    /* a point was limited */
+#define VAMS_CORE_LIMITED \
+  4u /* a point was limited, or the model says that this iterate is no solution ($discontinuity(-1)) */
 #define VAMS_CORE_FINISH 8u     /* $finish or $stop */
 
 enum { VAMS_CORE_F = 0, VAMS_CORE_G = 1, VAMS_CORE_Q = 2, VAMS_CORE_C = 3 };
@@ -103,6 +104,8 @@ typedef struct vams_core_layout {
   uint32_t
       jumped; /* the state that is 1 after an `accept` in which an event happened, else 0; VAMS_CORE_NO_STATE: no events */
   uint8_t watch_count, delay_count;
+  uint8_t
+      no_small_signal; /* 1: a filter in z (zi_*), whose answer by frequency nothing here says: no .ac, .noise or the like with it */
 } vams_core_layout;
 #define VAMS_CORE_NO_STATE 0xffffffffu
 
@@ -157,26 +160,32 @@ typedef struct vams_core_names {
   const char* const* list;
 } vams_core_names;
 /* --messages, an object of its own as well: what the source prints ($strobe, $display, $write, $monitor, $debug, $info, $warning, $error,
- * $fatal). `messages`: a statement each. `format`: what it prints as the source has it, every constant string in it already, for the
+ * $fatal), and $finish and $stop. `messages`: a statement each. `format`: what it prints as the source has it, every constant string in it already, for the
  * numbers alone, and every field has its width, but for `%0d` and its kind (no blanks); `%%` is a percent sign, `%m` and `%l` the
  * instance's name and its cell. `kinds`: per number 0 for a real one, else the bits of the integer (32 for an `integer`), which `%h`, `%o` and
- * `%b` show of a negative one. A line ends behind each but a $write. */
+ * `%b` show of a negative one; with VAMS_CORE_TIME beside them it is the time. A line ends behind each but a $write. */
 enum {
   VAMS_CORE_DISPLAY = 0,
   VAMS_CORE_WRITE = 1,
   VAMS_CORE_STROBE = 2,
-  VAMS_CORE_MONITOR = 3, /* to be printed if its numbers are not what they were */
+  VAMS_CORE_MONITOR = 3, /* to be printed if its numbers, but for the time, are not what they were (LRM 9.4.1) */
   VAMS_CORE_DEBUG = 4,
   VAMS_CORE_INFO = 5,
   VAMS_CORE_WARNING = 6,
   VAMS_CORE_ERROR = 7,
-  VAMS_CORE_FATAL_TEXT = 8
+  VAMS_CORE_FATAL_TEXT = 8,
+  VAMS_CORE_FINISH_TEXT =
+      9, /* $finish, $stop: no text, but the number that says what to print of the end, if the source gives one */
+  VAMS_CORE_STOP_TEXT = 10 /* ... (LRM table 9-25: 0 nothing, 1, which stands for none, the time and the place) */
 };
+#define VAMS_CORE_TIME 128u
+#define VAMS_CORE_ONCE 1u /* to be printed at the first accepted point alone: the device does not know which that is */
+#define VAMS_CORE_INITIAL 2u /* it stands in an `analog initial`: the place is the initialization, not a time */
 typedef struct vams_core_message {
   const char* format;
   const uint8_t* kinds;
   uint8_t task, count; /* ... of the numbers */
-  uint8_t first;       /* 1: to be printed at the first accepted point alone. The device does not know which that is */
+  uint8_t when;        /* VAMS_CORE_ONCE, VAMS_CORE_INITIAL */
 } vams_core_message;
 typedef struct vams_core_messages {
   uint32_t count;

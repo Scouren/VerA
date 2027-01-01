@@ -27,14 +27,14 @@ gives the same bytes. Vectors are of 4 doubles at most, which every target split
 | `noise` | per generator its density at 1 Hz, then its exponent, in the order of the source. Of a table over frequency (`noise_table`, `noise_table_log`) the first is the factor of its knots |
 | `noise_knots` | of a model with such a table: how many knots it has with this card, and the frequency and the density of each, ascending. A table of a file that cannot be read has no generator: `omitted` names it |
 | `names`, `values` | the output variables of the source that state a unit (`(* desc = "...", units = "S" *) real gm;`) and an evaluation that writes them: currents, charges, powers and their slopes are those of all `mfactor` devices. With `--values` alone, an object of its own, so that no evaluation of a run carries them: `vera --emit=core --values -DINSIDE ...`. It links only with a device made of the same files, whatever macros either was made with (`<name>__card_<hash>`) |
-| `messages`, `say` | with `--messages` alone, an object like that of `--values`: the text of each `$strobe`, `$display`, `$write`, `$monitor`, `$debug`, `$info`, `$warning`, `$error` and `$fatal` as one format, and, from the inputs of `accept`, the numbers in those that the point reaches, in their order. The simulator prints them. So what a source prints costs an evaluation nothing. `first` in a message: it stands under an `@(initial_step)` that the device runs at every evaluation, and is to be printed at the first point alone |
+| `messages`, `say` | with `--messages` alone, an object like that of `--values`: the text of each `$strobe`, `$display`, `$write`, `$monitor`, `$debug`, `$info`, `$warning`, `$error` and `$fatal` as one format, and, from the inputs of `accept`, the numbers in those that the point reaches, in their order. The simulator prints them. So what a source prints costs an evaluation nothing. `when` has `VAMS_CORE_ONCE`: it stands under an `@(initial_step)` or in an `analog initial` that the device runs at every evaluation, and is to be printed at the first point alone |
 | `limit` | from an iterate and the point before, the point that the calls of `$limit` allow |
 | `seed` | where a cold start begins, for the unknowns of `seeds` |
 
 `linearize`, `linearize_static`, `limit` and `accept` take the elements of a chunk four at a time and three as four, whatever its `width`, and one or two alone, with the same bits (but where an
 evaluation is lost: beside a current that is no number a partial may be 0 in one and no number in the other). An element of many of one card costs about half of one alone.
 
-The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, 8 `$finish` or `$stop`. No entry looks whether its outputs are
+The evaluating entries return flags: 2 `$fatal` or an evaluation that failed (its outputs are NaN), 4 limited, or an iterate that the model takes for no solution (`$discontinuity(-1)`, LRM 9.17.1), 8 `$finish` or `$stop`. No entry looks whether its outputs are
 finite, for that took small devices a fifth of their time; in a kernel one potential that is no number makes all currents no numbers.
 
 * **Unknowns**: the ports, the internal nets, one per branch flow that is an unknown, one per `ddt` that is no charge of a node. The flow of a branch that the card alone
@@ -98,6 +98,9 @@ after an `accept` in which something happened, else 0: the solution goes on from
 has neither a state nor `jumped`.
 
 * **The first point** has nothing before it: `@(initial_step)` and `analog initial` run, and `above` is there or not, at each of its iterates.
+* **`zi_*`** samples its input at the accepted points that end at `t0 + k T`: `VAMS_CORE_UNTIL` asks for them, and for the end of the ramp that `tau` gives. An accepted step over more than one of them is a fault. The coefficients
+  have to follow from the card. What such a filter does by frequency is no conductance and no capacitance: `no_small_signal` is 1, and a simulator refuses `.ac`, `.noise` and the periodic analyses of that
+  device (`vera --run` has H(z) there).
 * **`transition`** keeps up to eight ramps, under way and to come; with a delay that is always 0, one. A ninth is a fault.
 * **A fault in an event** (`$fatal`, an index out of range, a ninth ramp) stays in the state: each evaluation from then on gives no numbers and the flag 2.
 * **`absdelay`** is an unknown y with the row `y - $delayed - $ahead * input`, one of `delays`. The simulator keeps the input's waveform (`VAMS_CORE_DELAYED` at each accepted point) and says what it was `VAMS_CORE_DELAY` ago, as far as accepted points

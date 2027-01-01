@@ -25,6 +25,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -202,7 +203,7 @@ class LibraryDevice : public Device {
       return jr_[size_t(i) * N + j];
     };
     auto im = [&](uint32_t i, uint32_t j) {
-      return w * jq_[size_t(i) * N + j];
+      return w * jq_[size_t(i) * N + j] + (ji_.empty() ? 0.0 : ji_[size_t(i) * N + j]);
     };
     for (uint32_t i = 0; i < U; ++i)
       for (uint32_t j = 0; j < U; ++j)
@@ -294,6 +295,7 @@ class LibraryDevice : public Device {
   double T_;
   uint32_t U_ = 0, N_ = 0;
   std::vector<double> res_, chg_, qAcc_, jr_, jq_, y_;
+  std::vector<double> ji_;  // of a small signal: what stands beside j omega JQ; empty: nothing
   bool hasAccepted_ = false, chargesOnly_ = false;
   std::vector<SimParam> simParams_;
 };
@@ -809,7 +811,7 @@ void osdiLog(void* handle, const char* msg, uint32_t level) {
 }
 
 // ---- a device of --emit=core (vams_core.h) ---------------------------------------------------
-// It has numbers only: no text, no name of the analysis. The reference runner has its events inside an evaluation (vams/sim/device.h): so
+// It has numbers only, and its texts where the library has them. The reference runner has its events inside an evaluation (vams/sim/device.h): so
 // where one happens (`accept` says it) the point is evaluated as the device is behind it.
 class CoreDevice final : public LibraryDevice {
  public:
@@ -820,6 +822,7 @@ class CoreDevice final : public LibraryDevice {
         linearize_(entry<vams_core_evaluate>("linearize")),
         accept_(entry<vams_core_evaluate>("accept")) {
     if (!at_) return;
+    ctx_->hierName = top->name, ctx_->libraryCell = std::string("work.") + top->name;
     size(at_->unknown_count);
     card_.assign(at_->prepared_words, 0.0);
     out_.assign(at_->linearize_count, 0.0);
@@ -831,8 +834,12 @@ class CoreDevice final : public LibraryDevice {
     watched_.assign(at_->watch_count, 0.0), levels_ = watched_, past_.resize(at_->delay_count);
   }
   bool fits() const {
-    return at_ && at_->version == VAMS_CORE_VERSION && at_->layout_bytes == sizeof(vams_core_layout) &&
-           at_->chunk_bytes == sizeof(vams_core_chunk) && N_ >= U_;
+    if (!at_ || at_->version != VAMS_CORE_VERSION || at_->layout_bytes != sizeof(vams_core_layout) ||
+        at_->chunk_bytes != sizeof(vams_core_chunk) || N_ < U_)
+      return false;
+    for (uint32_t u = U_; u < N_; ++u)  // beyond the program's unknowns: derivatives alone
+      if (!std::string_view(at_->unknown_names[u]).starts_with("ddt")) return false;
+    return true;
   }
   bool callsLimit() const override { return at_->limits; }
   // The entry `limit`: the columns of the iterate stand before what an evaluation of the point before takes.
@@ -855,7 +862,7 @@ class CoreDevice final : public LibraryDevice {
     entry<vams_core_evaluate>("seed")(&chunk);
     return true;
   }
-  // From the densities: a generator of a coefficient 1 or, where several rows have one source, with its sign.
+  // From the densities: what a source has in one place, by what it has in the first.
   bool noise(const DevicePoint& p, std::vector<NoiseGen>& out, std::string&) override {
     x_.assign(N_, 0.0), field(Time, p.abstime);
     std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U_), x_.begin());
@@ -872,8 +879,12 @@ class CoreDevice final : public LibraryDevice {
       to.kind = flicker ? "flicker" : table ? "table" : "thermal", to.name = g.name, to.source = g.first;
       to.row = place(g.row);
       to.col = g.row < unknowns_.size() && unknowns_[g.row].kind == DeviceUnknown::Flow ? to.row : place(g.return_row);
-      to.coeff = std::signbit(given[k]) ? -1.0 : 1.0;
+      // The density is that of what enters the row, where a potential is subtracted; the runner counts what is contributed.
       const double size = std::fabs(given[k]) / (mf_ == 0.0 ? 1.0 : mf_);
+      uint32_t of = g.first;  // the first one of the source that is not silent: it has the coefficient 1
+      while (of < k && (at_->generators[of].first != g.first || given[of] == 0.0)) ++of;
+      to.coeff = std::copysign(given[k] == 0.0 ? 0.0 : std::sqrt(std::fabs(given[k] / given[of])), given[k]) *
+                 (to.row == to.col ? -1.0 : 1.0);
       if (table) {
         auto* const knots = entry<vams_core_noise_knots>("noise_knots");
         std::vector<double> pairs(2 * size_t(knots(card_.data(), k, nullptr)));
@@ -891,6 +902,7 @@ class CoreDevice final : public LibraryDevice {
   bool bind(std::span<const ParamSetting> settings, std::string& report) override {
     CardValues card;
     if (!readSettings(top_, params_, settings, card, report)) return false;
+    if (hasAccepted_) restart();  // (another card: another device)
     entry<vams_core_initialize>("initialize")(card_.data());
     tell("$temperature", T_);
     for (const SimParam& sp : simParams_)
@@ -927,6 +939,31 @@ class CoreDevice final : public LibraryDevice {
   }
 
  protected:
+  // The partials are straight in a delay line's `$ahead`, which is exp(-j omega td) here.
+  void smallSignal(const DevicePoint& p, DeviceResult& r) override {
+    if (at_->no_small_signal) return r.jacobian.clear();  // (the runner says that it cannot)
+    if (at_->delay_count) {
+      std::vector<double> x(N_, 0.0);
+      std::copy_n(p.x.begin(), std::min<size_t>(p.x.size(), U_), x.begin());
+      const double w = p.smallSignal == 1 ? 2.0 * M_PI * p.freq : 0.0;
+      share_ = [w](double td) {
+        return -std::sin(w * td);
+      };
+      evalNodes(p, x, r);
+      ji_ = jr_;
+      share_ = [](double) {
+        return 0.0;
+      };
+      evalNodes(p, x, r);
+      for (size_t k = 0; k < ji_.size(); ++k) ji_[k] -= jr_[k];
+      if (p.smallSignal == 1)
+        share_ = [w](double td) {
+          return std::cos(w * td);
+        };
+    }
+    LibraryDevice::smallSignal(p, r);
+    ji_.clear(), share_ = nullptr;
+  }
   void publish() override {
     if (!bound_) return;
     bool changed = false;
@@ -973,11 +1010,14 @@ class CoreDevice final : public LibraryDevice {
     unscale(mf_);
     r.fatal = flags & VAMS_CORE_FATAL;
     r.finish = flags & VAMS_CORE_FINISH;
-    r.stop = r.discontinuity = r.vetoed = r.limited = false;
+    r.vetoed = flags & VAMS_CORE_LIMITED;
+    r.stop = r.discontinuity = r.limited = false;
     r.errors = 0;
     r.text.clear(), r.debugText.clear(), r.messages.clear(), r.failure.clear();
+    print(p, r);
   }
   void commit() override {
+    vams_ctx_accept(ctx_.get());
     if (at_->watch_count) look();
     for (uint32_t k = 0; k < at_->delay_count; ++k) {  // (a point takes the place of what was there at its time)
       std::vector<std::pair<double, double>>& past = past_[k];
@@ -991,6 +1031,7 @@ class CoreDevice final : public LibraryDevice {
     if (at_->watch_count) look(), levels_ = watched_;
   }
   void restart() override {
+    vams_ctx_reset(ctx_.get());
     std::copy_n(at_->state_defaults, at_->state_count, state_.begin());
     for (auto& past : past_) past.clear();
   }
@@ -1000,6 +1041,55 @@ class CoreDevice final : public LibraryDevice {
   T* entry(const char* name) const {
     return reinterpret_cast<T*>(
         dlsym(library_, ("vera_v" + std::to_string(VAMS_CORE_VERSION) + "_" + top_->name + "__" + name).c_str()));
+  }
+  // What the source prints, where the library has that (--messages): the numbers through the tasks of the reference itself.
+  void print(const DevicePoint& p, DeviceResult& r) {
+    const auto* all = entry<const vams_core_messages>("messages");
+    if (!all) return;
+    vams_step step{};
+    step.abstime = p.abstime;
+    vams_ctx* const ctx = ctx_.get();
+    vams_ctx_begin(ctx, &step);
+    ctx->reportTime = p.reportTime, ctx->reportAt = p.reportAt;
+    std::vector<const double*> inputs;
+    for (const std::vector<double>* v : {&x_, &fields_, &state_})
+      for (const double& d : *v) inputs.push_back(&d);
+    const vams_core_chunk chunk{inputs.data(), nullptr, card_.data(), 0, 1, 1, nullptr, nullptr, nullptr};
+    auto* const say = entry<vams_core_say>("say");
+    std::vector<double> records(say(&chunk, nullptr, 0));
+    say(&chunk, records.data(), records.size());
+    for (size_t at = 0; at < records.size();) {
+      const auto which = static_cast<uint32_t>(records[at + 1]);
+      const vams_core_message& m = all->list[which];
+      const double* const numbers = &records[at] + 2;
+      at += 2 + size_t(m.count);
+      if ((m.when & VAMS_CORE_ONCE) && hasAccepted_) continue;
+      const bool ends = m.task >= VAMS_CORE_FINISH_TEXT;
+      std::vector<vams_arg> args(ends ? 0 : m.task == VAMS_CORE_FATAL_TEXT ? 2 : 1, vams_arg{});
+      if (args.size() == 2) args[0].kind = VAMS_ARG_REAL, args[0].real = 1.0;  // ($fatal's own number)
+      if (!ends)
+        args.back().kind = VAMS_ARG_STRING, args.back().flags = VAMS_ARG_LITERAL,
+        args.back().string = {m.format, std::strlen(m.format)};
+      for (uint32_t k = 0; k < m.count; ++k) {
+        vams_arg& a = args.emplace_back();
+        a.real = numbers[k], a.integer = static_cast<int64_t>(numbers[k]);
+        a.bits = m.kinds[k] & ~VAMS_CORE_TIME, a.kind = a.bits ? VAMS_ARG_INTEGER : VAMS_ARG_REAL;
+        a.flags = static_cast<uint8_t>(VAMS_ARG_SIGNED | (m.kinds[k] & VAMS_CORE_TIME ? VAMS_ARG_TIME : 0));
+      }
+      vams_sys_task_fn* const task = ends                       ? vams_sys_control
+                                     : m.task >= VAMS_CORE_INFO ? vams_sys_severity
+                                                                : vams_sys_display;
+      const uint32_t what = ends                          ? m.task - uint32_t(VAMS_CORE_FINISH_TEXT)
+                            : m.task >= VAMS_CORE_INFO    ? m.task - uint32_t(VAMS_CORE_INFO)
+                            : m.task == VAMS_CORE_MONITOR ? VAMS_MONITOR | (which + 1) << 16
+                                                          : m.task;
+      if (m.when & VAMS_CORE_INITIAL)
+        vams_sys_initial_task(ctx, task, what, args.data(), static_cast<uint32_t>(args.size()));
+      else
+        task(ctx, what, args.data(), static_cast<uint32_t>(args.size()));
+    }
+    vams_ctx_end(ctx);
+    r.text = ctx->text, r.debugText = ctx->debugText, r.messages = ctx->messages, r.errors = ctx->errors;
   }
   // An unknown by the name the runner has for the place of a generator (src/sim/noise.cpp).
   std::string place(uint32_t unknown) const {
@@ -1050,6 +1140,7 @@ class CoreDevice final : public LibraryDevice {
           was = v0 + (next->first > t0 ? (at - t0) / (next->first - t0) : 1.0) * (next->second - v0), share = 0.0;
         }
       }
+      if (share_) share = share_(watched_[line.delay]), was = (1.0 - share) * watched_[line.input];
       fields_[line.delayed] = was, fields_[line.ahead] = share;
     }
   }
@@ -1091,6 +1182,8 @@ class CoreDevice final : public LibraryDevice {
       levels_;                                                // levels_: what was watched at the last accepted point
   std::vector<std::vector<std::pair<double, double>>> past_;  // per delay line (time, input)
   uint32_t place_[std::size(kFields)] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  std::unique_ptr<vams_ctx, void (*)(vams_ctx*)> ctx_{vams_ctx_new(), vams_ctx_free};
+  std::function<double(double)> share_;  // in a small signal: a part of the gain of a delay line, by its delay
   double mf_ = 1.0;
   bool bound_ = false;
 };

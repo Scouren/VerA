@@ -11,6 +11,7 @@ osdi:tests/run/ac_closed_forms.va as ac_sweep.va: no ac_stim, and a library for 
 osdi:tests/run/branch_arrays.va OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/published.va      OSDI 0.4 publishes no tolerance of a ddt() output and no descriptions of nets or variables (its descriptor has parameter units and descriptions only): `//! abstol ddt$k` and `//! meta` cannot be answered (exit 77)
 osdi:tests/run/ac_decades.va    as ac_sweep.va: no ac_stim
+osdi:tests/run/ac_delay.va      as ac_sweep.va: the static gain of an absdelay
 # Step control (`//! tolerance`) drives a library through what its interface gives: charges by equation.
 osdi:tests/run/tol_pulse.va     OSDI gives one bound for $bound_step and the next event, so an event is met but no restart is made there (error 6e-2 instead of 9e-4)
 lib:tests/run/tol_corner.va     the tolerance step control lends to a cross() without one has no place in vams_sim_state (VerA 0.23's layout)
@@ -23,6 +24,7 @@ lib:tests/mixed/tol_pll.vams    idtmod inside the library: exit 77 with the reas
 plain:tests/mixed/tol_pll.vams  as lib:
 core:tests/run/ddt_tolerance.va a device of --emit=core has no texts: no descriptions, no tolerance of a ddt() output (exit 77)
 core:tests/run/tol_absdelay.va  as lib:
+core:tests/run/noise_correlated.va a device gives densities, not amplitudes: where two of one source cancel, 1e-44 is left of the square roots
 # `//! limit` and `//! seed` are about a device that is given a point of unknowns: --emit=core (docs/core.md). Its route has them.
 tests/run/limits_of_unknowns.va       a program limits each call for itself: exit 77 with the reason
 lib:tests/run/limits_of_unknowns.va   as the program

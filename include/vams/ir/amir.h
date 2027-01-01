@@ -127,6 +127,7 @@ struct AmirModule {
     std::vector<Field> fields;  // from the place kCoreFields on
     std::vector<Watch> watches;
     std::vector<Delay> delays;
+    bool sampled = false;  // it has a zi_*: what it does by frequency is no G + j w C
     uint32_t jumped = kNone32,
              fault = kNone32;  // variables: an event has happened; a point that the module gives up at
     bool knot(uint32_t variable) const {

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <concepts>
 
+#include "from_card.h"
 #include "vams/ir/amir.h"
 
 namespace vams {
@@ -104,5 +105,27 @@ inline uint32_t shifted(AmirBuilder& nb, const AmirModule& old, uint32_t i, uint
 
 // autodiff.cpp: `old` with its Jacobian into the body and constant table of `out`.
 void differentiate(const AmirModule& old, AmirModule& out, FpModel fp);
+
+// The two vectors in the arguments of a laplace_* or zi_* call (x, a length, its elements, a length, its elements, ...): instructions that the
+// card decides. The place of the argument behind them; 0: one is not the card's.
+inline size_t filterVectors(const AmirModule& m, const std::vector<uint32_t>& args, FromCard& fromCard,
+                            std::vector<uint32_t>& first, std::vector<uint32_t>& second) {
+  size_t at = 1;
+  for (std::vector<uint32_t>* v : {&first, &second}) {
+    if (at >= args.size() || args[at] >= m.body.insts.size()) return 0;
+    uint32_t counted = args[at++];
+    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal)
+      counted = m.body.insts[counted].a;  // (before the passes)
+    const ir::Inst& length = m.body.insts[counted];
+    if (static_cast<AOp>(length.op) != AOp::Const) return 0;
+    const size_t n = static_cast<size_t>(m.consts[length.a]);
+    if (at + n > args.size()) return 0;
+    for (size_t k = 0; k < n; ++k, ++at) {
+      if (!fromCard(args[at])) return 0;
+      v->push_back(args[at]);
+    }
+  }
+  return at;
+}
 
 }  // namespace vams

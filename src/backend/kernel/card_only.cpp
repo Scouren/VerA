@@ -256,8 +256,9 @@ bool straightInTheUnknowns(const AmirModule& m) {
     const ir::Inst& in = insts[i];
     const auto task = static_cast<SysTask>(in.a);
     const bool adds = isContribution(static_cast<AOp>(in.op)),
-               stops = static_cast<AOp>(in.op) == AOp::SysTask &&
-                       (task == SysTask::Fatal || task == SysTask::Finish || task == SysTask::Stop);
+               stops =
+                   static_cast<AOp>(in.op) == AOp::SysTask && (task == SysTask::Fatal || task == SysTask::Finish ||
+                                                               task == SysTask::Stop || task == SysTask::Discontinuity);
     if ((adds || stops) && !fixed[blockOf[i]]) return false;
     if (adds && !straight[in.c]) return false;
   }

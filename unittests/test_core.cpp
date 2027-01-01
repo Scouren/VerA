@@ -830,7 +830,7 @@ TEST(a_core_device_sets_itself_up_at_the_initial_step) {
              "", {"--messages"});
   if (!block.at) return;
   CHECK_EQ(int(block.at->state_count), 0);
-  CHECK_EQ(int(block.entry<vams_core_messages>("messages")->list[0].first), 1);
+  CHECK_EQ(int(block.entry<vams_core_messages>("messages")->list[0].when), int(VAMS_CORE_ONCE | VAMS_CORE_INITIAL));
   block.finish();
   CHECK(near(block.one("linearize", {0.5, 0.0, 1.0}, block.at->linearize_count)[0], 2.0));
 
@@ -978,6 +978,48 @@ TEST(a_core_device_keeps_waveforms) {
   CHECK(near(slow.current(0.75e-9, x(-3.0), lim), 0.0));
 }
 
+// y = x / 2 + y' / 2 every microsecond from 1 us on; the second has a ramp of 0.2 us behind each sample.
+TEST(a_core_device_samples_its_input) {
+  for (const bool ramps : {false, true}) {
+    const std::string name = ramps ? "ramped" : "held";
+    Run d(name, "module " + name + R"((in, out); inout in, out; electrical in, out; parameter real a = 0.5;
+    analog I(out) <+ V(out) - zi_nd(V(in), '{0.5}, '{1, -a}, 1u, )" +
+                    (ramps ? "0.2u" : "0") + R"(, 1u); endmodule)");
+    if (!d.at) return;
+    d.begin();
+    // (`a` could be 1, a pole at DC, so the output is an unknown of its own)
+    const uint32_t own = d.at->unknown_count - 1;
+    CHECK_EQ(int(d.at->no_small_signal), 1);
+    CHECK(std::string(d.at->unknown_names[own]).starts_with("zi$"));
+    auto x = [](double in) {
+      return std::vector<double>{in, 0.0, 0.0};
+    };
+    auto y = [&](double t, double in) {
+      for (uint32_t k = 0; k < d.at->linearize_count; ++k)
+        if (d.at->outputs[k].plane == VAMS_CORE_F && d.at->outputs[k].row == own) return -d.current(t, x(in), k);
+      return double(NAN);
+    };
+    d.fields["$static"] = 1.0;
+    CHECK(near(y(0.0, 3.0), 3.0));
+    CHECK(!d.accept(0.0, x(0.0)));
+    d.fields["$static"] = 0.0;
+    CHECK(near(d.watch(VAMS_CORE_UNTIL, 0.0, x(0.0)), 1e-6));
+    CHECK_EQ(y(0.5e-6, 8.0), 0.0);
+    CHECK(!d.accept(0.5e-6, x(8.0)));
+    CHECK(near(y(1e-6, 8.0), ramps ? 0.0 : 4.0));
+    CHECK(d.accept(1e-6, x(8.0)));
+    CHECK(near(d.watch(VAMS_CORE_UNTIL, 1e-6, x(8.0)), ramps ? 1.2e-6 : 2e-6));
+    CHECK(near(y(1.1e-6, 0.0), ramps ? 2.0 : 4.0));
+    CHECK(near(y(1.5e-6, 0.0), 4.0));
+    CHECK(d.accept(2e-6, x(0.0)));
+    CHECK(near(y(2.5e-6, 9.0), 2.0));
+    d.accept(5e-6, x(0.0));  // ... over two samples
+    uint32_t flags = 0;
+    d.current(5e-6, x(0.0), 0, &flags);
+    CHECK((flags & VAMS_CORE_FATAL) != 0);
+  }
+}
+
 TEST(a_core_device_stays_broken_after_a_fault_in_an_event) {
   Run d("breaks", R"(module breaks(in, out); inout in, out; electrical in, out; real q;
     analog begin
@@ -1042,7 +1084,7 @@ TEST(a_core_device_says_what_its_source_prints) {
     std::string out;
     for (size_t at = 0; at < records.size();) {
       const vams_core_message& m = all->list[static_cast<size_t>(records[at + 1])];
-      if (begun && m.first) {
+      if (begun && (m.when & VAMS_CORE_ONCE)) {
         at += 2 + m.count;
         continue;
       }

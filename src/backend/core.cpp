@@ -687,11 +687,11 @@ void CoreModel::layout() {
       "zeroinitializer, "
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
-      "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {} }}\n",
+      "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {} }}\n",
       v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
       boundingText(facts.bounding), facts.remembers, v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"),
       watches.empty() ? "@core.unknownNames" : "@core.watches", delays.empty() ? "@core.unknownNames" : "@core.delays",
-      static_cast<uint32_t>(jumped), watches.size(), delays.size());
+      static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0);
 }
 
 // What a statement prints, as one format for its numbers: the strings are constants (gpuGaps) and stand in it.
@@ -699,7 +699,11 @@ CoreModel::Message CoreModel::messageOf(const ir::Inst& in) const {
   const SysTask task = static_cast<SysTask>(in.a);
   const uint32_t what = runtimeTask(task).what;
   const char radix = static_cast<char>(what >> 8 & 0xff);
-  Message out{{}, {}, (what & 0xff) + (info(task).kind == SysTaskKind::Severity ? uint32_t(VAMS_CORE_INFO) : 0u)};
+  const SysTaskKind kind = info(task).kind;
+  const uint32_t behind = kind == SysTaskKind::Severity  ? uint32_t(VAMS_CORE_INFO)
+                          : kind == SysTaskKind::Control ? uint32_t(VAMS_CORE_FINISH_TEXT)
+                                                         : 0u;
+  Message out{{}, {}, (what & 0xff) + behind};
   const std::vector<uint32_t> cells = argCellsOf(m, in);
   auto classOf = [&](uint32_t cell) {
     const uint32_t c = m.body.insts[cell].c;
@@ -739,7 +743,7 @@ CoreModel::Message CoreModel::messageOf(const ir::Inst& in) const {
       }
     }
     out.format += how;
-    out.kinds.push_back(std::format("i8 {}", bits));
+    out.kinds.push_back(std::format("i8 {}", bits | (classOf(cell) & argclass::kTime ? uint32_t(VAMS_CORE_TIME) : 0u)));
   };
   for (size_t k = task == SysTask::Fatal ? 1 : 0; k < cells.size();) {
     const uint32_t cell = cells[k++];
@@ -794,7 +798,8 @@ std::string CoreModel::messagesText() {
     table(std::format("kinds{}", messages.size()), arrayOf("i8", said.kinds));
     messages.push_back(std::format("%core.message {{ {}, ptr @core.kinds{}, i8 {}, i8 {}, i8 {} }}", text(said.format),
                                    messages.size(), said.task, said.kinds.size(),
-                                   (m.body.insts[i].flags & ir::kFirstPointTask) != 0 ? 1 : 0));
+                                   (m.body.insts[i].flags & ir::kFirstPointTask ? VAMS_CORE_ONCE : 0) |
+                                       (m.body.insts[i].flags & ir::kInitialTask ? VAMS_CORE_INITIAL : 0)));
   }
   table("messages", arrayOf("%core.message", messages));
   return "%core.message = type { ptr, ptr, i8, i8, i8 }\n" + tables + filled(kCoreSay) +
@@ -846,6 +851,20 @@ std::expected<CoreText, std::string> CoreModel::make() {
   set("generatorsBytes", 24 * lanes.table.noise.size());
   set("analysisDc", VAMS_SIM_DC), set("analysisNoise", VAMS_SIM_NOISE);
   constexpr uint32_t kFailed = VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_UNSETTLED;
+  // `$discontinuity(-1)`: the iterate is no solution (LRM 9.17.1). Only a module that has one asks.
+  const bool vetoes = std::ranges::any_of(m.body.insts, [&](const ir::Inst& in) {
+    if (static_cast<AOp>(in.op) != AOp::SysTask || static_cast<SysTask>(in.a) != SysTask::Discontinuity) return false;
+    const std::vector<uint32_t> cells = argCellsOf(m, in);
+    if (cells.empty() || m.body.insts[cells[0]].a == kNone32) return false;
+    const ir::Inst& degree = m.body.insts[m.body.insts[cells[0]].a];
+    return static_cast<AOp>(degree.op) != AOp::Const || m.consts[degree.a] < 0.0;
+  });
+  values["flags"] = vetoes ? std::format(
+                                 "  %vetoes = and i32 %status, {}\n  %does.veto = icmp ne i32 %vetoes, 0\n"
+                                 "  %again = select i1 %does.veto, i32 {}, i32 0\n"
+                                 "  %stops = or i32 %fatal, %finish\n  %flags = or i32 %stops, %again",
+                                 VAMS_STATUS_VETO, VAMS_CORE_LIMITED)
+                           : "  %flags = or i32 %fatal, %finish";
   set("failed", kFailed), set("ended", VAMS_STATUS_FINISH | VAMS_STATUS_STOP);
   set("refusing", VAMS_STATUS_FATAL | VAMS_STATUS_INDEX | VAMS_STATUS_RUNAWAY | VAMS_STATUS_ERROR);
   set("flagLow", VAMS_PARAM_LO_INCLUSIVE), set("flagHigh", VAMS_PARAM_HI_INCLUSIVE), set("flagRange", VAMS_PARAM_RANGE);

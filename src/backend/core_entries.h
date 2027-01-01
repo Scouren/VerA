@@ -9,7 +9,7 @@ inline constexpr std::string_view kCoreTypes = R"(
 %core.name = type { ptr, i64, i32 }
 %core.parameter = type { double, double, i32 }
 %core.generator = type { ptr, i8, i8, i8, i8 }
-%core.layout = type { i32, i32, i32, ptr, [12 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i8, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, i32, i8, i8 }
+%core.layout = type { i32, i32, i32, ptr, [12 x i8], i64, [4 x i64], i64, i64, i32, i32, [3 x i8], i8, i32, i32, i32, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, ptr, i32, i8, i8, i8 }
 %core.chunk = type { ptr, ptr, ptr, i64, i64, i32, ptr, ptr, ptr }
 )";
 
@@ -628,7 +628,7 @@ define internal i32 @core.flags(i32 %status) alwaysinline {
   %ends = and i32 %status, ${ended}
   %does.end = icmp ne i32 %ends, 0
   %finish = select i1 %does.end, i32 8, i32 0
-  %flags = or i32 %fatal, %finish
+${flags}
   ret i32 %flags
 }
 
@@ -1110,8 +1110,8 @@ inline constexpr std::string_view kCoreSay = R"(
 @${cardSymbol} = external constant i8
 
 ; Behind the environment stand where the records go, for how many numbers there is room, how many there are, how many there were before
-; this element, and its number. %message below 0: the evaluation begins again.
-define internal void @core.say(ptr %env, i32 %message, ptr %numbers, i32 %count) {
+; this element, and its number. %message below 0: the evaluation begins again. (Not inline: LLVM takes minutes over 200 copies.)
+define internal void @core.say(ptr %env, i32 %message, ptr %numbers, i32 %count) noinline {
 entry:
   %at.at = getelementptr i8, ptr %env, i64 ${sayAt}
   %base.at = getelementptr i8, ptr %env, i64 ${sayBase}

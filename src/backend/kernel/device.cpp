@@ -161,7 +161,7 @@ void KernelEmitter::deviceCall(uint32_t i, Builtin bi, const std::vector<uint32_
 bool printsText(const ir::Inst& in) {
   if (static_cast<AOp>(in.op) != AOp::SysTask) return false;
   const SysTaskKind kind = info(static_cast<SysTask>(in.a)).kind;
-  return kind == SysTaskKind::Display || kind == SysTaskKind::Severity;
+  return kind == SysTaskKind::Display || kind == SysTaskKind::Severity || kind == SysTaskKind::Control;
 }
 
 // core.say(env, which, its numbers, how many): core_entries.h.

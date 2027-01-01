@@ -128,21 +128,7 @@ std::optional<Filter> filterOf(const AmirModule& m, const ir::Inst& call, FromCa
   const Builtin b = static_cast<Builtin>(call.a);
   f.firstRoots = b == Builtin::LaplaceZp || b == Builtin::LaplaceZd;
   f.secondRoots = b == Builtin::LaplaceZp || b == Builtin::LaplaceNp;
-  size_t at = 1;
-  for (std::vector<uint32_t>* v : {&f.first, &f.second}) {
-    if (at >= args.size() || args[at] >= m.body.insts.size()) return std::nullopt;
-    uint32_t counted = args[at++];
-    if (static_cast<AOp>(m.body.insts[counted].op) == AOp::IntToReal)
-      counted = m.body.insts[counted].a;  // (before the passes)
-    const ir::Inst& length = m.body.insts[counted];
-    if (static_cast<AOp>(length.op) != AOp::Const) return std::nullopt;
-    const size_t n = static_cast<size_t>(m.consts[length.a]);
-    if (at + n > args.size()) return std::nullopt;
-    for (size_t k = 0; k < n; ++k, ++at) {
-      if (!fromCard(args[at])) return std::nullopt;
-      v->push_back(args[at]);
-    }
-  }
+  if (!filterVectors(m, args, fromCard, f.first, f.second)) return std::nullopt;
   if ((f.firstRoots && f.first.size() % 2) || (f.secondRoots && f.second.size() % 2) ||
       (!f.secondRoots && f.second.empty()))
     return std::nullopt;

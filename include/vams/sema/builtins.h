@@ -68,6 +68,9 @@ constexpr uint32_t findMathAlias(std::string_view name) {
              ? b
              : kNone32;
 }
+constexpr bool isZiFilter(Builtin b) {
+  return b == Builtin::ZiZp || b == Builtin::ZiZd || b == Builtin::ZiNp || b == Builtin::ZiNd;
+}
 constexpr bool isPureMath(Builtin b) {
   return info(b).cls == BuiltinClass::Math || info(b).cls == BuiltinClass::MathN;
 }

@@ -59,7 +59,8 @@ typedef enum {
   LLVMWeakODRLinkage = 6,
   LLVMAppendingLinkage = 7,
   LLVMInternalLinkage = 8,
-  LLVMPrivateLinkage = 9
+  LLVMPrivateLinkage = 9,
+  LLVMExternalWeakLinkage = 12
 } LLVMLinkage;
 typedef enum { LLVMDefaultVisibility, LLVMHiddenVisibility, LLVMProtectedVisibility } LLVMVisibility;
 typedef enum { LLVMInlineAsmDialectATT, LLVMInlineAsmDialectIntel } LLVMInlineAsmDialect;

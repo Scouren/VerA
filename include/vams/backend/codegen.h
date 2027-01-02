@@ -283,6 +283,10 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
                                             const TargetInfo& target);
 // The linker and whether LTO is possible for this output (services.lld, services.lto).
 std::string findLld();  // empty: none
+// Links `objects` (their bytes) with that linker and nothing else: no C compiler, no start files, no library that
+// `flags` does not name. `flags`: as GNU ld takes them, files by their absolute paths. The linked file, or an error.
+std::expected<std::string, std::string> linkWithLld(std::span<const std::string> objects,
+                                                    const std::vector<std::string>& flags);
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);

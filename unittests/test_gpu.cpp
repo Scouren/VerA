@@ -397,6 +397,12 @@ TEST(a_library_holds_gpu_images_or_says_why_not) {
     CHECK(entry && elf.find(std::string(entry) + ".kd") != std::string::npos);
 }
 
+TEST(a_link_that_fails_says_what_the_linker_said) {
+  if (findLld().empty()) return;
+  auto linked = linkWithLld({}, {"-shared", "--no-such-flag"});
+  CHECK(!linked && linked.error().contains("no-such-flag") && linked.error().contains("ld.lld"));
+}
+
 TEST(gpu_options_are_checked) {
   auto refused = [](std::vector<std::string> args) {
     return !parseArgs(args).has_value();

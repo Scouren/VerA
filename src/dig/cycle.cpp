@@ -530,6 +530,27 @@ void Kernel::takeCyclePlace(uint32_t first) {
   later.size = first;
 }
 
+// What must be true when a component leaves, so that nobody can tell that it has. It may have to at any moment: between two events, in the
+// turn of its cycle (cycleWaits), in the middle of a statement (capturedWrite, keepForLogic, $dumpon, `force`).
+//
+//   1. vals has what the last cycle wrote, and the logic what follows from it: settleForReaders, unhide.
+//   2. A group that ran, and whose cycle is still to come, computes with what it read when it ran, older nets too: runPendingInCells.
+//   3. What it writes comes once: at the place of the cycle in the queue, or `#d` after the group ran (takeCyclePlace).
+//      NOT KEPT in the turn of the cycle, when nothing stands behind it: these writes come after the components that stay have written and
+//      woken others. To put them first is not enough, for a latch of the logic then sees the `<=` of one round one after the other. All of
+//      them have to be written before anybody hears of one.
+//   4. Who waits for a change hears of it once, and before all that came after it: units with events of their own in that moment, the sweep
+//      here (unhide). NOT KEPT for every block of the sweep that keeps its value (tests/run/digital_udp_readers.v with VERA_DIG_SHAKE=1).
+//   5. A variable of an `always @*` block that somebody else has written keeps that until the block runs again. NOT KEPT: sweepAnew computes
+//      it anew, and so do the kernels while the component is in.
+//   6. An edge of a clock that the design makes itself counts once: planRun.last.
+//   7. Who stays takes the newer nets at his next edge: netLater (sweepEvent).
+//   8. A place in a list of events is counted from its head; the list may move with each push.
+//   9. The Cycle event that is left finds nobody who waits for it, and does nothing: cycleEvent.
+//
+// And when one enters (enterCycles): nothing is to come that writes its variables, the logic has settled, no register has an x, and what the
+// event lists name has the value from which the next change counts. VERA_DIG_SHAKE (kernel.cpp) tries all this at moments that it draws.
+//
 // Component i goes back to vals, for `wait` runs of its groups and twice as long the next time.
 // Those that lead to watched variables go together: the order of their events is one. So do all of a design with delays.
 void Kernel::leaveCycles(uint32_t i) {

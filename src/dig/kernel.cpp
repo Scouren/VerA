@@ -1732,6 +1732,33 @@ struct SlotClient {
   }
 };
 
+// VERA_DIG_SHAKE=n, for tests: the components of a compiled program leave their kernels after events that the number n draws, and enter again
+// soon; and no list of events has room. What the program prints must stay the same (Kernel::leaveCycles says what that takes, and where it is
+// not so yet).
+struct ShakenClient : SlotClient {
+  uint64_t state;
+  uint32_t draw(uint32_t n) {  // 0 .. n - 1
+    state ^= state << 13, state ^= state >> 7, state ^= state << 17;
+    return static_cast<uint32_t>(state >> 32) % n;
+  }
+  void shake() {
+    for (uint32_t i = 0; i < s.cycle.comps.size() && !s.finished; ++i)
+      if (Kernel::CycleRun::Component& x = s.cycle.comps[i]; !x.in)
+        x.wait = draw(2), x.backoff = 1;
+      else if (!draw(6))
+        s.leaveCycles(i);
+  }
+  void execute(const Event& ev) {
+    if (ev.kind == Event::Cycle && ev.b == s.cycle.waits) {  // ... and in the turn of their cycle (Kernel::cycleWaits)
+      s.cycle.hasTurn = true;
+      shake();
+      s.cycle.hasTurn = false;
+    }
+    SlotClient::execute(ev);
+    shake();
+  }
+};
+
 // Every time slot up to `horizon`, without the VPI: a host steps the run (a mixed-signal
 // run's digital half, a model of the device contract library).
 void Kernel::runUntil(uint64_t horizon) {
@@ -1749,7 +1776,13 @@ int Kernel::run() {
     sched.before([&] { runThread(std::exchange(goesOn, kNone32)); });
   }
   free_ = !vpiOn;
-  if (!finished) sched.run(client);
+  if (const char* n = std::getenv("VERA_DIG_SHAKE"); n && !finished) {
+    ShakenClient shaken{{*this}, std::strtoull(n, nullptr, 10) * 0x9E3779B97F4A7C15u | 1};
+    EventQueue<Event>::tight = true;
+    sched.run(shaken);
+  } else if (!finished) {
+    sched.run(client);
+  }
   free_ = false;
   // $finish ends the time step: what $monitor and the dump would have seen at its end
   // is still shown (17.1.3, 18.1).

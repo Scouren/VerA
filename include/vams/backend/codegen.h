@@ -58,7 +58,7 @@ struct BackendServices {
   ThreadPool* threads = nullptr;               // null: this thread only
   LtoMode lto = LtoMode::Off;                  // Off also when the tools for it are missing
   std::unordered_set<std::string> ltoSymbols;  // the run-time library's functions that are worth it (Auto)
-  std::string lld;                             // the linker `cc -fuse-ld=lld` finds, or empty
+  std::string lld;                             // LLVM's linker (findLld), or empty
 };
 
 // --gpu=nvptx64|amdgcn[:processor]: a target of the GPU kernels (src/backend/gpu_kernel.cpp).
@@ -84,7 +84,7 @@ struct CodegenOptions {
   bool freezeParams = false;    // --freeze-params
   unsigned units = 0;           // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
   std::vector<GpuTarget> gpu;   // --gpu: with --emit=shared|lib, images in the library; alone, the image is the output
-  std::string linker = "cc";    // --linker: the driver used to link executables and shared libraries
+  std::string linker = "cc";    // --linker: the driver used to link, where lld does not do it alone (link.cpp)
   std::string archiver = "ar";  // --ar
   LtoMode lto = LtoMode::Auto;  // --lto
   BackendServices* services = nullptr;  // the driver's; null: no cache, one thread, no LTO

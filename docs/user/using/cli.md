@@ -58,8 +58,10 @@ order they come in.
 `-o FILE` names the output. Without it, an output takes the name of the first
 source file: a program that name alone, a library `lib` before it and `.a` or
 `.so` behind, an OSDI library `.osdi` behind. RTLIL and LLVM IR go to
-standard output. `--emit=exe`, `shared` and `osdi` link with
-`cc`; `--linker=CC` and `--ar=AR` name other programs.
+standard output. `--emit=exe` links with `cc`, and so do `shared` and `osdi`
+where VerA is no release, which brings a linker for them
+([Installing](install.md)). `--linker=CC` names another C compiler, which then
+links all three, and `--ar=AR` another archiver.
 
 An executable takes the run's options itself. `./model --param r=2000` or
 `./model --tolerance=reltol=1e-4` runs an analog testbench again with another

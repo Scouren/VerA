@@ -19,13 +19,13 @@ contents:
   - { src: "${VERA_ROOT}/include/vera", dst: /usr/include/vera, type: tree, expand: true }
   - { src: "${VERA_ROOT}/share/vera", dst: /usr/share/vera, type: tree, expand: true }
   - { src: "${VERA_ROOT}/share/doc/vera", dst: /usr/share/doc/vera, type: tree, expand: true }
-overrides:          # what it makes is linked by the system's C compiler, with the C++ library
+overrides:          # programs (--emit=exe) are linked by the system's C compiler
   deb:
     depends: [libc6 (>= 2.35), "libstdc++6 (>= 12)", libgcc-s1]
-    recommends: [g++]
+    recommends: [gcc]
   rpm:
     depends: [glibc >= 2.35, libstdc++, libgcc]
-    recommends: [gcc-c++]
+    recommends: [gcc]
   archlinux:
     depends: [glibc, gcc-libs]
     recommends: [gcc]

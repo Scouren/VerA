@@ -1,8 +1,9 @@
 // The last step: objects in memory -> a file on disk. A static library is an `ar` archive,
-// written here; shared libraries and executables are linked by the system C compiler driver,
-// which knows the platform's start-up files and library paths (the same division of labour
-// as rustc and clang), with lld when it is installed (about half the time of GNU ld) and
-// the driver's own linker when not. Executables also link libvamsrt.a, the runtime that
+// written here; executables are linked by the system C compiler driver, which knows the
+// platform's start-up files and library paths (the same division of labour as rustc and
+// clang), with lld when it is installed (about half the time of GNU ld) and the driver's own
+// linker when not. So are shared libraries, but where a release has brought what the driver
+// would add: then lld links them alone (withoutDriver). Executables also link libvamsrt.a, the runtime that
 // provides `main` (runtime/vams_main.c); OSDI libraries link libvamsosdi.a, the OSDI
 // callbacks (runtime/vams_osdi.c).
 //
@@ -197,6 +198,7 @@ std::string archiveOf(std::span<const std::string> objects) {
 
 // ---- the link ------------------------------------------------------------------------------------
 struct LinkPlan {
+  bool driver = true;                  // linked by the C compiler; false: by lld itself, whose flags these then are
   std::vector<std::string> before;     // -shared
   std::vector<std::string> libraries;  // run-time libraries, by file name
   std::vector<std::string> after;      // system libraries and flags
@@ -232,24 +234,33 @@ std::expected<void, std::string> writeObjects(std::span<const std::string> objec
   return {};
 }
 
+// The system's libraries whose names begin with one of `names`, as this process has them loaded.
+std::vector<std::string> loadedLibraries(std::vector<std::string_view> names) {
+  struct Search {
+    std::vector<std::string_view> names;
+    std::vector<std::string> found;
+  } search{std::move(names), {}};
+  dl_iterate_phdr(
+      [](dl_phdr_info* info, size_t, void* data) {
+        Search& s = *static_cast<Search*>(data);
+        std::string_view path = info->dlpi_name ? info->dlpi_name : "";
+        std::string_view name = path.substr(path.rfind('/') + 1);
+        if (std::ranges::any_of(s.names, [&](std::string_view n) { return name.starts_with(n); }))
+          s.found.emplace_back(path);
+        return 0;
+      },
+      &search);
+  std::ranges::sort(search.found);
+  return search.found;
+}
+
 // What the link reads besides the objects and the run-time libraries: the driver, the
 // linkers, the C and C++ libraries (this process has the same ones loaded), the environment.
 std::string toolIdentity(const CodegenOptions& options, const std::string& lld) {
   std::string s = "cc " + be::fileIdentity(findProgram(options.linker)) + "|ld " + be::fileIdentity(findProgram("ld")) +
                   "|lld " + (lld.empty() ? std::string("-") : be::fileIdentity(lld));
-  std::vector<std::string> loaded;
-  dl_iterate_phdr(
-      [](dl_phdr_info* info, size_t, void* data) {
-        std::string_view path = info->dlpi_name ? info->dlpi_name : "";
-        std::string_view name = path.substr(path.rfind('/') + 1);
-        for (std::string_view lib : {"libc.so", "libm.so", "libstdc++.so", "ld-linux"})
-          if (name.starts_with(lib))
-            static_cast<std::vector<std::string>*>(data)->push_back(be::fileIdentity(fs::path(path)));
-        return 0;
-      },
-      &loaded);
-  std::sort(loaded.begin(), loaded.end());
-  for (const std::string& l : loaded) s += "|" + l;
+  for (const std::string& l : loadedLibraries({"libc.so", "libm.so", "libstdc++.so", "ld-linux"}))
+    s += "|" + be::fileIdentity(fs::path(l));
   for (const char* name : {"LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX", "LD_RUN_PATH", "LDEMULATION",
                            "SOURCE_DATE_EPOCH", "CCC_OVERRIDE_OPTIONS"})
     if (const char* v = std::getenv(name)) s += std::format("|{}={}", name, v);
@@ -294,6 +305,31 @@ std::vector<std::string> libraryCxx(const CodegenOptions& options) {
   if (const std::string own = ownCxx(options); !own.empty())
     return {own, "-Wl,--exclude-libs,libstdc++.a", "-Wl,--gc-sections"};
   return {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
+}
+
+// Makes `plan` of a library one for lld alone, if all is there that the C compiler would add: an lld, and beside the
+// run-time libraries GCC's own, of the version that compiled them, as a release has them (tools/release/stage.sh).
+// crtbeginS.o destroys the library's static objects at dlclose; without it they are left to exit(), when their code is
+// gone. The C library is the system's, which this process has loaded: the output names it, and the loader for
+// thread-local storage, as far as it uses them. A driver that the user names (--linker) is taken at their word.
+bool withoutDriver(LinkPlan& plan, const CodegenOptions& options, const TargetInfo& target) {
+  if (options.linker != CodegenOptions().linker || !options.services || options.services->lld.empty()) return false;
+  const fs::path own = runtimeDir(options);
+  std::error_code ec;
+  for (const char* file : {"crtbeginS.o", "crtendS.o", "libstdc++.a", "libgcc.a", "libgcc_eh.a"})
+    if (!fs::exists(own / file, ec)) return false;
+  const std::vector<std::string> c = loadedLibraries({"libc.so", "libm.so"}), loader = loadedLibraries({"ld-linux"});
+  if (c.size() != 2) return false;
+  plan.driver = false;
+  plan.before.insert(plan.before.end(), {"--eh-frame-hdr", "--gc-sections", "-z", "defs"});
+  if (target.triple.starts_with("aarch64")) plan.before.push_back("--fix-cortex-a53-843419");  // as Ubuntu's GCC does
+  plan.before.push_back((own / "crtbeginS.o").string());
+  for (const char* library : {"libstdc++.a", "libgcc.a", "libgcc_eh.a"}) plan.after.push_back((own / library).string());
+  plan.after.insert(plan.after.end(), {"--exclude-libs", "libstdc++.a:libgcc.a:libgcc_eh.a", "--as-needed"});
+  plan.after.insert(plan.after.end(), c.begin(), c.end());
+  plan.after.insert(plan.after.end(), loader.begin(), loader.end());
+  plan.after.push_back((own / "crtendS.o").string());
+  return true;
 }
 
 // The C++ library of a program: libstdc++.a where the driver has it (half of a short run
@@ -376,7 +412,7 @@ class Linker {
       fellBack = true;
       ok = attempt(!lld.empty());
     }
-    if (!ok && !lld.empty()) {  // a driver that does not know -fuse-ld=lld
+    if (!ok && plan.driver && !lld.empty()) {  // a driver that does not know -fuse-ld=lld
       fellBack = true;
       ok = attempt(false);
     }
@@ -433,20 +469,26 @@ class Linker {
   }
 
   Result attempt(bool withLld) {
-    std::vector<std::string> args{driver};
+    std::vector<std::string> args{plan.driver ? driver : "ld.lld"};  // the name decides which linker lld is
+    auto ld = [&](const std::string& flag) {
+      args.push_back(plan.driver ? "-Wl," + flag : flag);
+    };
     args.insert(args.end(), plan.before.begin(), plan.before.end());
     args.insert(args.end(), {"-o", absolute});
-    if (withLld) {  // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
-      fs::create_symlink(fs::absolute(lld, ec), dir->path / "ld.lld", ec);
-      args.insert(args.end(), {"-B./", "-fuse-ld=lld", std::format("-Wl,--threads={}", jobs)});
+    if (withLld) {
+      if (plan.driver) {  // that one, whatever ld.lld the driver would find: LTO and maskedTernlog go by its version
+        fs::create_symlink(fs::absolute(lld, ec), dir->path / "ld.lld", ec);
+        args.insert(args.end(), {"-B./", "-fuse-ld=lld"});
+      }
+      ld(std::format("--threads={}", jobs));
     }
     if (lto) {
-      args.insert(args.end(), {std::format("-Wl,--lto-O{}", std::min(options.optLevel, 3)),
-                               std::format("-Wl,--thinlto-jobs={}", jobs)});
+      ld(std::format("--lto-O{}", std::min(options.optLevel, 3)));
+      ld(std::format("--thinlto-jobs={}", jobs));
       if (cache) {  // lld keeps the machine code of every module, its own and the run-time library's
-        args.push_back("-Wl,--thinlto-cache-dir=" + cache->ltoDir().string());
-        args.push_back(std::format("-Wl,--thinlto-cache-policy=prune_after=336h:cache_size_bytes={}",
-                                   std::max<uint64_t>(cache->limitBytes() / 4, 1)));
+        ld("--thinlto-cache-dir=" + cache->ltoDir().string());
+        ld(std::format("--thinlto-cache-policy=prune_after=336h:cache_size_bytes={}",
+                       std::max<uint64_t>(cache->limitBytes() / 4, 1)));
       }
     }
     if (Result ok = writeObjects(linked, dir->path, args); !ok) return ok;
@@ -454,7 +496,7 @@ class Linker {
     args.insert(args.end(), plan.after.begin(), plan.after.end());
 
     const fs::path log = dir->path / "link.log";
-    const int status = vams::run(args, dir->path, log);
+    const int status = vams::run(args, dir->path, log, plan.driver ? args[0] : lld);
     if (status == 0) return {};
     if (status < 0)
       return std::unexpected(
@@ -624,9 +666,6 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
          "libvamstb.a"});  // the testbench runner (runtime/vams_tb.cpp) is taken only by a program that embeds a testbench
   // The device contract (runtime/vams_device.c): every descriptor points at its functions.
   plan.libraries.push_back("libvamsdev.a");
-  if (kind == EmitKind::Osdi)
-    plan.before.push_back(
-        "-Wl,--exclude-libs,libvamssim.a:libvamsdev.a");  // the run-time libraries stay hidden: OSDI's symbols only
   // The run time of compiled digital Verilog, for what has a digital half: its code names vd_* and vams_dig_*. Not
   // beside others: the linker takes the first member with a copy of a C++ library function that something wants, and
   // one of the digital kernel's brings the whole kernel (0.9 MB in a small analog program).
@@ -634,18 +673,24 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
       objects, [](const std::string& object) { return object.contains("vd_") || object.contains("vams_dig"); });
   if (kind != EmitKind::Osdi && digital) plan.libraries.push_back("libvamsdig.a");
   plan.libraries.push_back("libvamssim.a");
-  if (kind == EmitKind::Executable)
+  if (kind == EmitKind::Executable) {
     programCxx(plan, options);
-  else
-    plan.after = libraryCxx(options);
-  if (kind == EmitKind::Executable)
     plan.after.insert(plan.after.end(),
                       {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});  // --device=lib|osdi: dlopen
+  } else if (!withoutDriver(plan, options, target)) {
+    plan.after = libraryCxx(options);
+  }
+  if (kind == EmitKind::Osdi) {  // the run-time libraries stay hidden: OSDI's symbols only
+    const std::string hide = "--exclude-libs=libvamssim.a:libvamsdev.a";
+    plan.before.push_back(plan.driver ? "-Wl," + hide : hide);
+  }
+  if (plan.driver) {
 #ifdef VAMS_SANITIZE_LINK
-  plan.after.push_back(
-      "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
+    plan.after.push_back(
+        "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
 #endif
-  plan.after.push_back("-lm");
+    plan.after.push_back("-lm");
+  }
   return link(plan, objects, output, options, target);
 }
 

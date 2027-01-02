@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds what a release ships, for this machine's processor: a folder with bin/, lib/vera/ and share/ that runs wherever it lies, on any
-# Linux with glibc 2.35 or later. LLVM and lld are in it; what it makes is linked by the `cc` of the machine it runs on.
+# Linux with glibc 2.35 or later. LLVM and lld are in it, and what lld needs to link the libraries that vera makes; programs (--emit=exe) are
+# linked by the `cc` of the machine it runs on.
 #
 #   docker run --rm -v "$PWD:/vera:ro" -v "$PWD/out:/out" -e VERA_COMMIT=$(git rev-parse --short=8 HEAD) ubuntu:22.04 sh /vera/tools/release/stage.sh
 #
@@ -29,8 +30,9 @@ DESTDIR=/stage cmake --install /build > /dev/null
 mkdir -p "$root" && cp -r /stage/usr/. "$root"
 strip "$root/bin/vera" "$root/bin/vera-osdi-host"
 
-# The C++ library that the run-time libraries are compiled with: an older system lacks some of it (src/backend/link.cpp, ownCxx).
-cp "$(g++-13 -print-file-name=libstdc++.a)" "$root/lib/vera/"
+# GCC's libraries that the run-time libraries are compiled with: an older system lacks some of the C++ one (src/backend/link.cpp, ownCxx), and
+# with all of them lld links a library without a C compiler (withoutDriver).
+for file in libstdc++.a libgcc.a libgcc_eh.a crtbeginS.o crtendS.o; do cp "$(g++-13 -print-file-name=$file)" "$root/lib/vera/"; done
 
 # LLVM, lld and what they need but the C and C++ libraries, each with its licence. vera looks for ld.lld in ../bin of its libLLVM.
 to=$root/lib/vera/llvm
@@ -47,7 +49,7 @@ done
 strip "$to/bin/ld.lld" "$to"/lib/*
 for library in "$to"/lib/*; do patchelf --set-rpath '$ORIGIN' "$library"; done
 patchelf --set-rpath '$ORIGIN/../lib' "$to/bin/ld.lld"
-cp /usr/share/doc/libstdc++-13-dev/copyright "$root/share/doc/vera/bundled/libstdc++"
+cp /usr/share/doc/libstdc++-13-dev/copyright "$root/share/doc/vera/bundled/gcc"
 cp /vera/LICENSE /vera/NOTICE /vera/README.md "$root/share/doc/vera/"
 chown -R "$(stat -c %u:%g /out)" "$root"
 "$root/bin/vera" --version

@@ -158,7 +158,8 @@ that prints stays in its fast form; the kernels do the same with what a process 
 
 A dump (`src/dig/dump.cpp`, the lines: `vcd.cpp`) compares the state of the kernels with what it was at the end of the last time step, by vectors, and takes the changed
 values from there (`dump_values.cpp`); when some component is out of its kernel, each variable is compared with the last value written. A thread that is all there is
-sees to the end of its time steps itself (`Kernel::dumpsInPassing`), also from within its loops (`vd_dump`). Digits of all bases: `src/base/digits.cpp`; a dump's
+sees to the end of its time steps itself (`Kernel::dumpsInPassing`), also from within its loops (`vd_dump`). A clocked block that writes a variable with `=` beside others with `<= #d` stays
+outside the kernels if a dump shows that variable, for a kernel takes the whole block d later (16 such blocks: 0.155 s for 0.050 s). To get that back, run the cycle at the edge, and put its registers into the dump d later. Digits of all bases: `src/base/digits.cpp`; a dump's
 lines: `dumpLines` of `src/simd`.
 
 What still runs by events: strengths, tristate nets with pulls or switches, latches that are arrays, bodies of more than 100,000

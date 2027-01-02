@@ -38,6 +38,11 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
+**Installing**
+
+- With a release, a C compiler alone links what VerA makes (the package `gcc`, or `clang`): no C++ compiler is needed. The libraries of `--emit=osdi` and `--emit=shared` have the C++ library in
+  them that they are made with. A small one is 0.2 MB larger for it and loads in a quarter of the time. Without any compiler the message names the packages.
+
 ## v0.30.3 — 2027-01-01
 
 **Wrong results, mended**

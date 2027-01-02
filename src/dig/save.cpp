@@ -488,6 +488,14 @@ struct State {
   void all() {
     // The kernel's own members cannot be named like the others (it has a base class). Whoever makes it larger decides here,
     // too: is it a part of the state?
+    // Not in it, and why:
+    // * made from the design, or from what is in it: plan, codes, netlist (but for its turns), flat, slots, tables of drivers, `shown_`.
+    // * empty while a thread is at a statement: direct_, quiet_, loop_, notify*, shownValues_; `curThread` is `goesOn`.
+    // * a program's alone: `cycle`, `fuse_`, `settled_`. The components have left, so their variables are in `values`. How long they wait
+    //   before they try to enter again costs time, never an answer.
+    // * of this run: the options, `plusargs`, the transcript. Of mixed designs and applications: they are refused.
+    // A program must find in a state of --run what it asks before a component enters (enterCycles), though --run never asks: that a
+    // variable of an `always @*` block is a function of what the block reads, but for planRun.dirty, planRun.ran, overrides, afterForce_.
 #if defined(__GLIBCXX__) && defined(__x86_64__) && !defined(_GLIBCXX_DEBUG)
     static_assert(sizeof(Kernel) == 41064);
 #endif

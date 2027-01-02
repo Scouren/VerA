@@ -19,7 +19,7 @@ vera --emit=shared -o models.so a.va b.va   # several sources, one library
 
 `dlopen` it, take `vams_model_<module>` or go through the table `vams_models`
 with its `vams_model_count` entries, and check the version. The library brings
-the run-time library along and needs the C and C++ libraries of the system.
+the run-time library along and needs the C library of the system.
 Load it with `RTLD_LOCAL`, the default: every library exports a `vams_models`,
 and the names should not meet.
 

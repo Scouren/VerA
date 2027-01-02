@@ -273,18 +273,17 @@ std::string ownCxx(const CodegenOptions& options) {
   std::error_code ec;
   return fs::exists(archive, ec) ? archive.string() : std::string();
 }
-// ... for a library: the system's, as its host has it, and of ours what that lacks.
+// ... for a library: ours and nobody sees it, so that a C compiler without a C++ one can link; else the system's.
 std::vector<std::string> libraryCxx(const CodegenOptions& options) {
-  std::vector<std::string> args = {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
   if (const std::string own = ownCxx(options); !own.empty())
-    args.insert(args.end(), {own, "-Wl,--exclude-libs,libstdc++.a"});
-  return args;
+    return {own, "-Wl,--exclude-libs,libstdc++.a", "-Wl,--gc-sections"};
+  return {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
 }
 
 // The C++ library of a program: libstdc++.a where the driver has it (half of a short run
 // was the dynamic linker's work for the shared one), of which only the parts in use stay.
 // GCC's Runtime Library Exception 3.1 allows it, with libgcc's unwinder, in any program;
-// libc stays shared. Libraries keep the shared one: their host has its own C++.
+// libc stays shared.
 void programCxx(LinkPlan& plan, const CodegenOptions& options) {
 #ifndef VAMS_SANITIZE_LINK
   ObjectCache* cache = options.services ? options.services->cache : nullptr;
@@ -449,7 +448,10 @@ class Linker {
     const fs::path log = dir->path / "link.log";
     const int status = vams::run(args, dir->path, log);
     if (status == 0) return {};
-    if (status < 0) return std::unexpected("cannot run `" + args[0] + "` (needed to produce `" + output + "`)");
+    if (status < 0)
+      return std::unexpected(
+          "cannot run `" + args[0] + "` (needed to produce `" + output + "`)" +
+          (args[0] == "cc" ? ": install a C compiler, the package `gcc` or `clang` of your system" : ""));
     std::string command;
     for (const std::string& a : args) command += (command.empty() ? "" : " ") + a;
     return std::unexpected(

@@ -243,6 +243,66 @@ endmodule
   std::filesystem::remove(at), std::filesystem::remove(state);
 }
 
+// $finish ends the run within a time step, and a dump still shows that step (18.1). Logic that is evaluated for it alone runs to its end: not to
+// the first of two values that an `always @*` block gives a variable.
+TEST(a_dump_shows_the_step_of_finish_as_it_was) {
+  const std::string at =
+                        (std::filesystem::temp_directory_path() / ("vera_finish_" + std::to_string(getpid()))).string(),
+                    dump = at + ".vcd";
+  const std::string source =
+      R"(module cell_t(input clk, input rst, input en, input [7:0] d, input [15:0] seed, output [31:0] q);
+  reg signed [2:0] r0;
+  reg [4:0] r2;
+  reg [0:0] r3;
+  reg signed [0:0] c0;
+  wire signed [15:0] w0;
+  wire [2:0] w1;
+  always @* begin
+      c0 = (((r3 >>> r0) > 16'h1) ? ($unsigned(w1) == (w1[w1] << r2)) : ((16'haf79 - en) * seed));
+      c0 = (&(w1 ? 3'h4 : w0));
+  end
+  always @(posedge clk) begin
+      if (rst) begin
+      r0 <= seed;
+      end
+  end
+  genvar j;
+  generate for (j = 0; j < 16; j = j + 1) begin : b
+  end endgenerate
+endmodule
+module top; initial begin $dumpfile(")" +
+      dump + R"("); $dumpvars; end
+  parameter N = 3;
+  reg clk, rst, en;
+  wire [31:0] q [0:N-1];
+  genvar g;
+  generate for (g = 0; g < N; g = g + 1) begin : u
+    cell_t c(.clk(clk), .rst(rst), .en(en), .d(d), .seed(16'h1357 + 0), .q(q[g]));
+  end endgenerate
+  integer k, i, sel;
+  initial begin
+    clk = 0; en = 0; rst = 1;
+    for (i = 0; i < 68; i = i + 1) begin sel = (sel + 1) % 3; #5 clk = ~clk; end
+    $finish;
+  end
+endmodule
+)";
+  const auto dumped = [&] {
+    std::ifstream in(dump);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::filesystem::remove(dump);
+    return text.substr(std::min(text.size(), text.find("$timescale")));
+  };
+  std::string out, err;
+  CHECK_EQ(run({"--run", "m.v"}, source, &out, &err), 0);
+  const std::string wanted = dumped();
+  CHECK_EQ(run({"--emit=exe", "-o", at, "m.v"}, source, &out, &err), 0);
+  CHECK_EQ(std::system((at + " > /dev/null 2>&1").c_str()), 0);
+  CHECK(wanted.contains("#340"));
+  CHECK_EQ(dumped(), wanted);
+  std::filesystem::remove(at);
+}
+
 TEST(explain_and_help) {
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--explain", "VA0310"}), out, err), 0);

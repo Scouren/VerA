@@ -587,60 +587,6 @@ static bool readsMultiplier(const AmirModule& m) {
   return !does || std::ranges::any_of(does->body.insts, reads);
 }
 
-// vams_core_layout.remembers, by what the variables that carry something from one point to the next can reach: a value, or what
-// decides between values. Who goes by a flow that the module has contributed itself, or a loop, is not followed any further: 3.
-static int remembers(const AmirModule& m, size_t states) {
-  if (!states) return 0;
-  constexpr uint8_t kNow = 1, kCharge = 2;  // it reads one as it is; a charge that is made of it does
-  const std::vector<ir::Inst>& insts = m.body.insts;
-  const std::vector<uint8_t> written = storedFirst(m);
-  std::vector<uint8_t> on(insts.size(), 0), memory(m.memory.size(), 0);
-  for (uint32_t k = 0; k < m.memory.size(); ++k) memory[k] = m.memory[k].retained && !written[k] ? kNow : 0;
-  uint8_t all = 0;
-  ControlDeps control(m.body);
-  for (bool more = true; more;) {
-    more = false;
-    auto grow = [&](uint8_t& to, uint8_t bits) {
-      if ((to | bits) != to) to |= bits, more = true;
-    };
-    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
-      uint8_t decided = 0;
-      for (uint32_t from : control.of(k))
-        decided |= on[insts[m.body.blocks[from].first + m.body.blocks[from].count - 1].a];
-      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) {
-        const ir::Inst& in = insts[i];
-        uint8_t bits = 0;
-        eachOperand(in, [&](uint32_t v) { bits |= on[v]; });
-        switch (static_cast<AOp>(in.op)) {
-          case AOp::Load: bits |= memory[in.a]; break;
-          case AOp::Store: grow(memory[in.a], bits | decided); break;
-          case AOp::Ddt: bits = bits ? kCharge : 0; break;
-          case AOp::Phi:  // (what chose between its inputs)
-            for (uint32_t from : m.body.blocks[k].pred)
-              if (from != kNone32) {
-                for (uint32_t by : control.of(from))
-                  bits |= on[insts[m.body.blocks[by].first + m.body.blocks[by].count - 1].a];
-                const ir::Inst& end = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
-                if (static_cast<AOp>(end.op) == AOp::CondBr) bits |= on[end.a];
-              }
-            break;
-          case AOp::FlowProbe:
-          case AOp::FlowProbeKeyed: bits |= all; break;
-          case AOp::ContribFlow:
-          case AOp::ContribPotential:
-          case AOp::ContribKeyed:
-          case AOp::ContribIndirect: grow(all, static_cast<uint8_t>(bits | (decided ? kNow : 0))); break;
-          case AOp::JacResist: grow(all, bits ? kNow : 0); break;
-          case AOp::JacReact: grow(all, bits ? kCharge : 0); break;
-          default: break;
-        }
-        grow(on[i], bits);
-      }
-    }
-  }
-  return all & kNow ? 3 : all & kCharge ? 2 : 1;
-}
-
 // The name of an unknown: its net's, or of the flow that it is.
 std::string CoreModel::unknownName(uint32_t node) const {
   auto netName = [&](uint32_t net) {

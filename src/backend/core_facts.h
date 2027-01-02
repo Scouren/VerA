@@ -59,6 +59,9 @@ std::expected<CoreText, std::string> makeCore(const ModelInput& in, const String
                                               const CodegenOptions& options, const TargetInfo& host,
                                               const std::string& name, CoreFacts* facts);
 
+// vams_core_layout.remembers of a module with that many states (core_remembers.cpp).
+int remembers(const AmirModule& m, size_t states);
+
 // The private constants of a text, `@core.<name>`.
 struct CoreTables {
   std::string tables;

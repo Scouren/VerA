@@ -1212,6 +1212,67 @@ TEST(a_core_device_rejects_an_iterate) {
   }
 }
 
+// `remembers` beside what the state really does: on every card of two switches the same point with other numbers in the state, NaN among
+// them. What the compiler does not see may make the number too high, never too low.
+TEST(a_core_device_says_who_reads_its_state) {
+  struct Case {
+    const char* name;
+    std::string body;
+    int says, is;
+    const char* more = "";
+  };
+  const std::string open = "m = mode; ", clip = open + "if (m != 0 && m != 1 && m != 2) m = 0; ",
+                    set = "if (m == 1) x = V(a, c); else if (m == 2) x = 2.0 * V(a, c); ",
+                    read = "if (m != 0) I(a, c) <+ 1e-3 * x; ", charge = "if (m != 0) I(a, c) <+ ddt(1e-12 * x); ";
+  for (const Case& c : {
+           Case{"clipped", clip + set + read, 1, 1},  // as BSIM4 has it with igcmod
+           {"reads_by_the_card", clip + "if (m == 2) x = V(a, c); if (mode == 2) I(a, c) <+ ddt(1e-12 * x);", 1,
+            1},  // ... rgatemod
+           {"not_clipped", open + set + read, 3, 3},
+           {"clipped_above_alone", open + "if (m > 2) m = 0; " + set + read, 3, 3},
+           {"read_before", clip + read + set, 3, 3},
+           {"in_a_charge", open + set + charge, 2, 2},
+           {"chooses",
+            open + set + "slope = ddt(1e-12 * V(a, c)); if (m != 0) begin if (x > 0.5) I(a, c) <+ slope; end", 3, 3},
+           {"between_two_numbers", "if (mode < 2) x = V(a, c); if (!(mode > 1)) I(a, c) <+ 1e-3 * x;", 1, 1},
+           {"past_a_number", "if (mode < 2) x = V(a, c); if (!(mode > 2)) I(a, c) <+ 1e-3 * x;", 3, 3},
+           {"by_their_sum", "if (mode + other == 3) x = V(a, c); if (other == 3 - mode) I(a, c) <+ 1e-3 * x;", 3, 1},
+           {"only_printed", "if (mode == 1) x = V(a, c); $strobe(\"%g\", x);", 1, 1},
+           {"stops", "if (x > 0.5) $fatal(0);", 3, 3},
+           {"rounds", "i = 0; while (i < x) i = i - 1;", 3, 3},
+           {"no_number", "if (odd < 1) x = V(a, c); if (odd >= 1) x = V(a, c); I(a, c) <+ 1e-3 * x;", 3, 3,
+            "parameter integer odd = other % mode;"},
+       }) {
+    Core d(c.name,
+           std::string("module ") + c.name +
+               "(a, c); inout a, c; electrical a, c; parameter integer mode = 0; parameter integer other = 3; " +
+               c.more + " integer m, i; real x, slope; analog begin I(a, c) <+ 1e-6 * V(a, c); " + c.body +
+               " x = 5.0 * V(a, c); end endmodule");
+    if (!d.at) return;
+    CHECK(d.at->state_count > 0);
+    int is = 1;
+    for (int mode = -2; mode <= 5; ++mode)
+      for (int other = -2; other <= 5; ++other) {
+        d.entry<vams_core_initialize>("initialize")(d.card.data());
+        d.set("mode", mode), d.set("other", other);
+        d.finish();
+        std::vector<double> first;
+        for (const double content : {0.0, double(NAN), 0.7, -2.0}) {
+          std::vector<double> in(d.at->unknown_count, 0.1);
+          in[0] = 0.3, in.push_back(1.0);
+          in.resize(in.size() + d.at->state_count, content);
+          const std::vector<double> out = d.one("linearize", in, d.at->linearize_count);
+          if (first.empty()) first = out;
+          for (uint32_t k = 0; k < out.size(); ++k)
+            if (std::bit_cast<uint64_t>(out[k]) != std::bit_cast<uint64_t>(first[k]))
+              is = std::max(is, d.at->outputs[k].plane <= VAMS_CORE_G ? 3 : 2);
+        }
+      }
+    if (int(d.at->remembers) != c.says || is != c.is)
+      ut::fail(__FILE__, __LINE__, std::format("{}: says {}, is {}", c.name, int(d.at->remembers), is));
+  }
+}
+
 // One device with a multiplier beside that many of one: where the model reads the multiplier for nothing but what it shows, they are the same.
 TEST(a_core_device_says_whether_it_is_many_side_by_side) {
   struct Case {

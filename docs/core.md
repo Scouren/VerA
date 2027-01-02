@@ -63,8 +63,10 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
 * **`rejects`**: 1 where the source can call `$discontinuity(-1)` (LRM 9.17.1) with some card, by which a model says that this iterate is no solution: `linearize` and `linearize_static` then return the flag 4. A model that
   limits by itself does it, with currents that are not those of the given potentials but, say, of the tangent at a limited one. A simulator that does not look accepts such a point as soon as its steps are small, and nothing
   tells of the wrong answer. The flags are one word for the chunk: evaluate an element alone to know whose it is. With 0 nobody has to read them for that; what `$limit` does is the business of `limit`, not of this byte.
-* **`remembers`** says who reads the state: 0 the model has none, 1 no output of `linearize`, 2 charges and their partials alone, 3 a current or a conductance. 3 is also the answer where the compiler cannot follow it:
-  a state that the module reads back through a flow it has contributed itself, or that enters a loop.
+* **`remembers`** says who reads the state: 0 the model has none, 1 no output of `linearize`, 2 charges and their partials alone, 3 a current or a conductance, or what decides whether there are numbers at all (a
+  `$fatal`, how often a loop runs). 1 holds for every card: BSIM4 reads a variable wherever `igcmod` is not 0 and assigns it for 1 and 2, but makes 0 of any other number before, and that is seen, for one integer
+  parameter at a time. 3 is also the answer where the compiler cannot follow it: a read that only two parameters together rule out, a state that the module reads back through a flow it has contributed itself
+  (`core_remembers.cpp`).
 * **`idt(x, ic)`** is an unknown y of its own with `y - ic` in its row where the instance field `$static` is not 0, else `-x`; its charge is y in both. The simulator sets the field to 1 where time stands still (an
   operating point, a DC sweep, the start of a transient) and to 0 where it runs, which every small-signal analysis does too. Without an `ic` there is no such field: the row is `-x` with the charge y. The Laplace
   filters are nets in the same way, `idtmod` is refused.

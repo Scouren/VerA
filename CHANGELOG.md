@@ -38,7 +38,8 @@
 - `noise_table` and `noise_table_log`: generators of a kind of their own, and the entry `noise_knots`. A table that is not known while the model is compiled is named (`omitted`, VA0911).
 - `--messages` writes what the source prints, as an object of its own: a format for each `$strobe` and its kind, and an entry that gives the numbers. Before, text was dropped.
 - The layout says what each unknown is called, whether one device with a multiplier is many side by side (`copies`, in place of `limits_by_card`), and who reads the state (`remembers`).
-  `copies` is 1 as well where only output variables and printed texts read `$mfactor` (PSP103, HiSIM2, HiSIM_HV).
+  `copies` is 1 as well where only output variables and printed texts read `$mfactor` (PSP103, HiSIM2, HiSIM_HV). `remembers` is 1 as well where the numbers that a switch of the card can have
+  rule out that a state is read before it is assigned (BSIM4), and 3 where a state decides about a `$fatal`.
 - Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
   point was limited, and the layout says which devices can (`rejects`).
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.

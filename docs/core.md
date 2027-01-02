@@ -33,6 +33,8 @@ One run, one file, and nothing on the machine but VerA: its own LLVM compiles th
 * **The arithmetic is the text's.** It allows no contraction of `a * b + c` and no other freedom, so the library has the numbers that any LLVM makes of the text, to the last bit.
 * **The optimiser** is LLVM's own at `-O2` (`default<O2>`), not the shorter list of passes that kernels of the other outputs get: the entries give the kernels constants, which only a pass over the
   whole module carries into them. With the short list one element of BSIM4 alone takes a third more instructions.
+* **On 64-bit ARM** VerA's tests make a library, open it and run it. Eleven models, BSIM4, PSP103 and HiSIM2 among them, have the numbers of x86-64 there to the last bit, tried under an emulator
+  with libraries made by LLVM's own tools the same way.
 * A [kernel by shape](#kernels-by-shape) is a text alone: it links with its model.
 
 `--depfile=diode.d` beside `-o` writes a rule of make with every file the output was made of: the source, what it includes, and the shape of a kernel.

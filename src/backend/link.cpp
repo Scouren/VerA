@@ -561,14 +561,16 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 
 std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable) {
   std::error_code ec;
-  const fs::file_type now = fs::symlink_status(output, ec).type();
+  // Of a link to a program or a library the file behind it is replaced: it may be running, and then nobody can write to it.
+  const fs::path place = executable && fs::is_regular_file(output, ec) ? fs::canonical(output, ec) : fs::path(output);
+  const fs::file_type now = fs::symlink_status(place, ec).type();
   const bool replaces = now == fs::file_type::not_found || now == fs::file_type::regular;  // not /dev/null, /dev/stdout
   const int mode = executable ? 0777 : 0666;
-  std::string file = output;
+  std::string file = place.string();
   int fd = -1;
   if (replaces)  // another `vera` may have this number, in another container
     for (int k = 0; fd < 0 && (k == 0 || (errno == EEXIST && k < 1000)); ++k) {
-      file = (fs::path(output).parent_path() / std::format(".vera-{}-{}", ::getpid(), k)).string();
+      file = (place.parent_path() / std::format(".vera-{}-{}", ::getpid(), k)).string();
       fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
     }
   else
@@ -582,7 +584,7 @@ std::expected<void, std::string> writeOutput(const std::string& output, std::str
   }
   int why = ok ? 0 : errno;
   if (opened && ::close(fd) != 0 && ok) ok = false, why = errno;  // a full disk shows here at the latest
-  if (ok && replaces && ::rename(file.c_str(), output.c_str()) != 0) ok = false, why = errno;
+  if (ok && replaces && ::rename(file.c_str(), place.c_str()) != 0) ok = false, why = errno;
   if (ok) return {};
   if (opened && replaces) ::unlink(file.c_str());
   return std::unexpected("cannot write `" + output + "`: " + std::strerror(why));

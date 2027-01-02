@@ -169,6 +169,11 @@ TEST(an_output_is_whole_at_any_time) {
   fs::create_symlink(path, link);
   CHECK(writeOutput(link, two, false).has_value());
   CHECK(fs::is_symlink(link) && text() == two);
+  // ... but of a link to a program the file behind it is replaced: who has the old one open, or runs it, keeps it.
+  std::ifstream old(path, std::ios::binary);
+  CHECK(writeOutput(link, one, true).has_value());
+  CHECK(fs::is_symlink(link) && text() == one);
+  CHECK(std::string(std::istreambuf_iterator<char>(old), {}) == two);
   CHECK(!writeOutput("/dev/full", two, false) && fs::is_character_file("/dev/full"));
   fs::remove_all(dir);
 }

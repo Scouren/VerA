@@ -261,6 +261,7 @@ bool Kernel::mayEnter() {
   }
   for (uint32_t u : first)
     eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 0; });  // vals has it (Kernel::touch)
+  dumpWatch.made = false;                                            // (a dump looks for it elsewhere)
   return c.unranApart = true;
 }
 
@@ -275,6 +276,7 @@ void Kernel::firstRun(uint32_t unit) {
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && plan.units[u].proc)
       eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 2; });
+  dumpWatch.made = false;
   // What was found of the logic without them.
   c.recipes.clear();
   std::fill(c.recipeOf.begin(), c.recipeOf.end(), 0);

@@ -718,10 +718,15 @@ vd_loop* Kernel::loopEnter(const uint32_t* objs, uint32_t inputs, uint32_t count
     l.before[2 * i] = b.value.a()[0], l.before[2 * i + 1] = b.value.b()[0];
     l.unsettled |= 1u << i;
   }
+  // What the logic has not settled on yet is loaded as the logic knows it: the loop takes the rest when it waits. All else is as it
+  // is now: an input that a block reads and does not wait for is in no list (Plan::goesBy).
+  for (CycleRun::Before& b : c.before) std::swap(vals[b.slot], b.value);
+  for (uint32_t i = 0; i < c.comps.size() && good; ++i) good = loadExternal(i, true, false);
+  for (CycleRun::Before& b : c.before) std::swap(vals[b.slot], b.value);
   for (uint32_t i = 0; i < c.comps.size() && good; ++i) {
     if (c.comps[i].unknown) lookForUnknown(i);
     good =
-        (!c.comps[i].unknown || program->components[i].flow) && (!c.before.empty() || loadExternal(i, true, false)) &&
+        (!c.comps[i].unknown || program->components[i].flow) &&
         ((c.fresh & program->components[i].groups) == program->components[i].groups || loadExternal(i, false, false));
   }
   good = good && !c.blind && !c.dim;

@@ -387,8 +387,9 @@ std::string FileTable::restore(const Saved& s, const std::vector<FileState>& dum
   for (size_t i = 0; i < make.size(); ++i) {
     const int fd = ::open(make[i]->path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
     if (fd >= 0 && !::close(fd)) continue;
+    const std::string& path = make[i]->path;
     while (i-- > 0) std::remove(make[i]->path.c_str());
-    return "cannot write `" + make[i + 1]->path + "`";
+    return "cannot write `" + path + "`";
   }
   for (const FileState* f : cut) {
     std::error_code failed;

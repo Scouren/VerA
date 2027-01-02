@@ -122,6 +122,14 @@ TEST(a_restart_loses_no_file) {
     CHECK_EQ(d.get("log"), std::string("one\ntwo\n"));
     CHECK_EQ(d.get("result"), std::string("the result\n"));
   }
+  {  // Two that are missing, and the second cannot be made: it is named, and the first is not there either.
+    FileTable::Saved s = d.saved("", "");
+    fs::remove(d.at / "log");
+    const FileState missing{.path = d.at / "none" / "other", .size = 0, .tail = 0, .regular = true, .text = {}};
+    FileTable run;
+    CHECK(run.restore(s, {missing}).contains("none/other"));
+    CHECK(!fs::exists(d.at / "log"));
+  }
   {  // One that was empty is made if it is missing, never taken over.
     const FileTable::Saved s = d.saved("", "two\n");
     FileTable run;

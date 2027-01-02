@@ -1,0 +1,8 @@
+t=0 in=0: 0  crossings = 0  above_it = 0
+t=1e-09 in=1: 4  crossings = 0  above_it = 0
+t=1e-09 in=0: 0  crossings = 1  above_it = 1
+t=2e-09 in=0: 0  crossings = 1  above_it = 1
+t=3e-09 in=1: 4 0  crossings = 1  above_it = 1
+t=2.5e-09 in=0: 0  crossings = 1  above_it = 1
+t=3e-09 in=0: 0  crossings = 1  above_it = 1
+t=4e-09 in=1: 0  crossings = 2  above_it = 2

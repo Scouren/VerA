@@ -92,6 +92,14 @@ void requestRetry(vams_op_state* next, double t) {
   next->flags |= VAMS_OP_RETRY;
 }
 
+// What an event function answers: it is there now, or has been at this time (VAMS_OP_HAPPENED).
+double eventIs(bool now, const vams_op_state* acc, vams_op_state* next, uint8_t kind = VAMS_OP_CROSSING) {
+  next->flags |= kind;
+  if (!now && !(acc->flags & VAMS_OP_HAPPENED)) return 0.0;
+  next->flags |= VAMS_OP_EVENT;
+  return 1.0;
+}
+
 bool analysisIs(const vams_step* step, std::string_view name) {
   // LRM 4.6.1, table 4-22. A dc analysis is "dc" and "static"; the operating point a
   // transient starts from is "tran", "ic" and "static"; a transient point is "tran".
@@ -195,8 +203,8 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
   next->a = x;
   // LRM 5.10.3.1: a direction other than -1, 0 and +1 generates no event.
   bool fire = enable != 0.0 && ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)));
-  if (fire) locateCrossing(step, acc, next, args, nargs, 2);
-  return fire ? 1.0 : 0.0;
+  if (fire && !(acc->flags & VAMS_OP_HAPPENED)) locateCrossing(step, acc, next, args, nargs, 2);
+  return eventIs(fire, acc, next);
 }
 
 // above(x, time_tol, expr_tol, enable): x becomes non-negative; also at the first point
@@ -209,14 +217,15 @@ double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_st
   bool fire = x >= 0.0 && (!acc->valid || acc->a < 0.0);
   next->valid = 1;
   next->a = x;
-  if (fire && enable != 0.0 && acc->valid) locateCrossing(step, acc, next, args, nargs, 1);
-  return enable != 0.0 && fire ? 1.0 : 0.0;
+  if (fire && enable != 0.0 && acc->valid && !(acc->flags & VAMS_OP_HAPPENED))
+    locateCrossing(step, acc, next, args, nargs, 1);
+  return eventIs(enable != 0.0 && fire, acc, next);
 }
 
 // timer(start, period, time_tol, enable): at `start`, and every `period` after it
 // (LRM 5.10.3.3). An event time between the last accepted point (excluded) and this one
 // (included) fires here.
-double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state* next, const double* args,
+double vams_op_timer(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
                      uint32_t nargs, double* partials) {
   clearPartials(partials, nargs);
   double start = arg(args, nargs, 0, 0.0), period = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 3, 1.0);
@@ -247,7 +256,7 @@ double vams_op_timer(const vams_step* step, const vams_op_state*, vams_op_state*
     else if (period > 0.0)
       requestBreakpoint(next, start + now * period);
   }
-  return enable != 0.0 && fire ? 1.0 : 0.0;
+  return eventIs(enable != 0.0 && fire, acc, next, 0);
 }
 
 // absdelta(x, delta, time_tol, expr_tol, enable) (LRM 5.10.3.4): an event at the first
@@ -281,7 +290,9 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
     dir = 0.0;
     ext = x;
   };
-  if (enabled && (first || !wasEnabled || (step->dt == 0.0 && step->analysis == VAMS_ANALYSIS_DC))) {
+  if (acc->flags & VAMS_OP_HAPPENED) {
+    event();
+  } else if (enabled && (first || !wasEnabled || (step->dt == 0.0 && step->analysis == VAMS_ANALYSIS_DC))) {
     event();
   } else if (enabled) {
     double ref = acc->a, change = x - ref;
@@ -324,7 +335,7 @@ double vams_op_absdelta(const vams_step* step, const vams_op_state* acc, vams_op
   next->hist[1] = ext;
   next->hist[2] = enabled ? 1.0 : 0.0;
   next->hist[3] = x;
-  return fire ? 1.0 : 0.0;
+  return eventIs(fire, acc, next);
 }
 
 // ---- analog operators (LRM 4.5) -------------------------------------------------------------------
@@ -552,10 +563,14 @@ double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, va
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0);
   bool moving = stepping(step, acc);
   double when = acc->valid ? acc->b : -1.0;
+  // At a discontinuity the state is that of the solution just before it (VAMS_OP_DYNAMIC): a value that jumps over 0 does
+  // it then, and not somewhere in the step that came before.
+  const double from = step->event_dt > 0.0 ? step->abstime - step->dt : step->t_accepted;
   bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
   if ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)))
-    when = step->t_accepted + (step->abstime - step->t_accepted) * (x != acc->a ? (0.0 - acc->a) / (x - acc->a) : 1.0);
+    when = from + (step->abstime - from) * (x != acc->a ? (0.0 - acc->a) / (x - acc->a) : 1.0);
   next->valid = 1;
+  next->flags = VAMS_OP_DYNAMIC;
   next->a = x;
   next->b = when;
   return when;

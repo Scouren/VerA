@@ -1,0 +1,7 @@
+reject t=2e-09
+reject_answer: 2 checks, 0 failed
+--- stderr ---
+0.0000 ns  v 0.000  analog 0  digital 0
+1.0000 ns  v 0.500  analog 0  digital 0
+2.0000 ns  v 0.000  analog 1  digital 1
+3.0000 ns  v 0.000  analog 1  digital 1

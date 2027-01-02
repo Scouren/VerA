@@ -7,6 +7,15 @@
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
+- Mixed designs lost analog events, in releases too. Where a digital process answered an event at the time of the event and took its cause away (`@(cross(V(v) - 1, 1))` in both halves, and the
+  digital one resets the integrator), the analog block never saw the event: of 5 crossings it counted 1, or none. So with `above`, and with a crossing in the last step before the digital half
+  changes a voltage by its own clock. What has happened at a time stays happened now, and is there once in each half. A host that drives a device itself says `VAMS_STATE_KEEP_EVENTS`
+  ([docs/user/host/state.md](docs/user/host/state.md#events-inside-a-step)).
+- `last_crossing` of a value that a digital change throws over the threshold, in releases too: it named a time within the step before the change, 16 ns for a jump at 20 ns after a step of 8 ns. It is
+  the time of the jump now, and a crossing of its own in that step is where the value crossed without the jump.
+- The value change dump of a compiled program could show changes of a variable too late, or not at all, in releases too: a variable of an `always @*` block that had not run yet when the clocked
+  logic ran for the first time, and that nothing else reads. And a variable that a clocked block writes with `=` beside others with `<= #d` changed `d` too late there. What the program printed was
+  right, and so was the dump of `vera --run`. A dump that shows such a variable takes longer now, for its block leaves the kernels.
 - Mixed designs in long runs with a fine precision: from 1e12 ticks on (1 ms at 1 fs) the digital half ran up to a few ticks ahead of the analog one, so what it does a few fs after the last
   point still happened. It is never a tick now.
 

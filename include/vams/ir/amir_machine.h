@@ -119,6 +119,8 @@ class AmirMachine {
   void accept();
   bool acceptWaveforms();  // Device::acceptWaveforms
   bool holdsWaveforms() const;
+  void keepEvents();  // Device::keepEvents
+  bool holdsCrossings() const;
   bool charges(std::span<const ChargeSite> sites, std::span<double> q, std::span<double> slope) const {
     return readCharges(sites, q_.data(), qAccepted_.data(), opsNext_.data(), ops_.data(), q, slope);
   }

@@ -411,14 +411,14 @@ struct Components {
         Shape one(d, &all);
         one.code(d.codeOf(d.procs[i].first));
         use(i, one, use);
-        checkWrites(d.procs[i].first);
+        checkWrites(d.procs[i].first, k.plan.groups[d.procs[i].second].delay != 0);
         if (one.refs.empty()) throw Refuse{"a process that does nothing"};
       } catch (const Refuse& r) {
         drop(d.procs[i].first, r.why);
       }
     }
   }
-  void checkWrites(uint32_t process) {
+  void checkWrites(uint32_t process, bool waits) {
     Design& d = *design;
     for (const Instr& in : d.codeOf(process).ins) {
       if (in.op != SOp::AssignNB && in.op != SOp::Assign) continue;
@@ -430,8 +430,9 @@ struct Components {
         }
         // (Its new value is there before the non-blocking ones, where a kernel writes all.)
         if (k.plan.midReads[o]) throw Refuse{"a thread uses a variable it assigns (=)"};
-        if (o < k.plan.madeObjects && d.cls[o] == Class::Local && d.isDumped(o))
-          throw Refuse{"a dump shows a variable that several blocks assign (=)"};
+        if (o >= k.plan.madeObjects || !d.isDumped(o)) return;
+        if (d.cls[o] == Class::Local) throw Refuse{"a dump shows a variable that several blocks assign (=)"};
+        if (waits) throw Refuse{"a dump shows at once what it assigns with =, and its cycle waits for a delay (<= #d)"};
       });
     }
   }

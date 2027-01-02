@@ -1,0 +1,27 @@
+//@ args: --run
+// The digital half reads nothing of the analog one and goes ahead to 10 ns, where it takes the voltages back to 0. What they have crossed in
+// the step before is seen all the same: where the source says how exactly, at its time, else at 10 ns. With a waveform (w) and without (v).
+//! analysis tran
+//! solve
+//! print none
+//! time 0, 5n, 9n, 10n, 12n
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module event_before_change(v, w);
+  inout v, w;
+  electrical v, w;
+  reg q;
+  real at[0:3];
+  integer n, k;
+  initial begin q = 0; #10 q = 1; end
+  analog begin
+    @(initial_step) begin n = 0; for (k = 0; k < 4; k = k + 1) at[k] = -1e-9; end
+    V(v) <+ q ? 0 : 1e9 * $abstime;
+    V(w) <+ idt(q ? 0 : 1e9, 0, q);
+    @(cross(V(v) - 9.5, 1)) begin n = n + 1; at[0] = $abstime; end
+    @(cross(V(v) - 9.6, 1, 1p)) begin n = n + 1; at[1] = $abstime; end
+    @(above(V(w) - 9.7)) begin n = n + 1; at[2] = $abstime; end
+    @(cross(V(w) - 9.4, 1, 1p)) begin n = n + 1; at[3] = $abstime; end
+    @(final_step) $strobe("%0d events, at %.3f, %.3f, %.3f and %.3f ns; v %.1f w %.1f", n, at[0] * 1e9, at[1] * 1e9, at[2] * 1e9, at[3] * 1e9, V(v), V(w));
+  end
+endmodule

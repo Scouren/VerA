@@ -120,11 +120,20 @@ enum {
   VAMS_OP_RETRY = 1,      /* cross() with its own tolerances found its event outside them (LRM 5.10.3.1) */
   VAMS_OP_BREAKPOINT = 2, /* timer() event or transition() corner ahead (LRM 5.10.3.3, 4.5.8) */
   VAMS_OP_RESET = 8,      /* idt: held at its initial condition by its assert */
-  /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*), not of events */
+  VAMS_OP_EVENT = 16,     /* cross(), above(), timer(), absdelta(): the event is at the point of this evaluation */
+  /* ... in the accepted state: it came to be in an earlier solution of this time, and stays (vams_op_keep_event) */
+  VAMS_OP_HAPPENED = 32,
+  VAMS_OP_CROSSING = 64, /* the site waits for a value to come somewhere: cross(), above(), absdelta() */
+  /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*, last_crossing), not of events */
   VAMS_OP_DYNAMIC = 4
 };
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);
 void vams_op_state_free(vams_op_state* state);
+/* A point is to be solved again at the same time, for the digital half has answered (LRM 8.4.5): what has happened at a
+ * time stays happened. An event of the solution `next` is one in every further evaluation until the point is accepted. */
+static inline void vams_op_keep_event(vams_op_state* accepted, const vams_op_state* next) {
+  if (next->flags & VAMS_OP_EVENT) accepted->flags |= VAMS_OP_HAPPENED;
+}
 
 /* Every operator has this shape.
  *   step      where the evaluation is

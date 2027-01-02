@@ -1,0 +1,15 @@
+//@ host: again
+// An event whose time is solved again stays one (VAMS_STATE_KEEP_EVENTS), and is none any more when that time is taken back.
+`include "disciplines.vams"
+module contract_again(p, n);
+  inout p, n;
+  electrical p, n;
+  (* desc = "crossings" *) integer crossings;
+  (* desc = "times above" *) integer above_it;
+  analog begin
+    @(initial_step) begin crossings = 0; above_it = 0; end
+    @(cross(V(p, n) - 0.5, 1)) crossings = crossings + 1;
+    @(above(V(p, n) - 0.5)) above_it = above_it + 1;
+    I(p, n) <+ 1e-3 * V(p, n);
+  end
+endmodule

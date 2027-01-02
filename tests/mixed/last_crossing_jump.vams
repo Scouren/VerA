@@ -1,0 +1,24 @@
+//@ args: --run
+// A value that a digital change throws over 0 crosses it at that time, however long the step before was (LRM 4.5.11, 8.4.5). One that comes
+// there by itself crosses where the line between two points does, also in the step that ends at the change.
+//! analysis tran
+//! solve
+//! print none
+//! time 0, 4n, 9n, 10n, 12n, 20n, 21n
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module last_crossing_jump(s, r);
+  inout s, r;
+  electrical s, r;
+  reg q;
+  real jump, back, own;
+  initial begin q = 0; #10 q = 1; #10 q = 0; end
+  analog begin
+    V(s) <+ q ? 1 : -1;
+    V(r) <+ (q ? 2 : 0) + 1e9 * $abstime - 9.25;
+    jump = last_crossing(V(s), 1);
+    back = last_crossing(V(s), -1);
+    own = last_crossing(V(r), 1);
+    $strobe("%4.1f ns: up %.3f down %.3f own %.3f", $abstime * 1e9, jump < 0 ? -1 : jump * 1e9, back < 0 ? -1 : back * 1e9, own < 0 ? -1 : own * 1e9);
+  end
+endmodule

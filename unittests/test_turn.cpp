@@ -69,6 +69,29 @@ TEST(a_c_host_drives_digital_files) {
   if (status) std::fputs(text.c_str(), stderr);
   CHECK_EQ(status, 0);
   CHECK(text.contains("2000 instances on 8 threads: as one by one"));
+
+  // A simulator in C++, with a C++ library of its own in it: the one of libvamscore.a is not to be seen.
+  const std::string user = (dir / "user.cpp").string();
+  std::ofstream(user) << "#include <cstdio>\n#include <memory>\n#include <regex>\n#include <sstream>\n"
+                         "static const auto said = [] {\n"
+                         "  std::ostringstream s; s << *std::make_shared<double>(2.5) << std::regex_match(\"a1\", "
+                         "std::regex(\"[a-z]\\\\d\"));\n"
+                         "  return std::puts(s.str().c_str());\n}();\n";
+  for (const std::string flags : {"", "-static-libstdc++ -static-libgcc "}) {
+    CHECK_EQ(run("cc -std=c11 -O1 -Iruntime -c -o '" + program + ".o' " + host.string() + " && c++ " + flags + "-o '" +
+                     program + "' '" + user + "' '" + program + ".o'" + objects + " '" + library.string() +
+                     "' -lm -lpthread",
+                 linker),
+             0);
+    CHECK_EQ(linker, std::string());
+    CHECK_EQ(run("'" + program + "'", text), 0);
+    CHECK(text.starts_with("2.51\n") && text.contains("2000 instances on 8 threads: as one by one"));
+  }
+  CHECK_EQ(run("nm --defined-only -g '" + library.string() +
+                   "' | grep -vE '^$|:$| [TR] (vd_|vams_turn|_ZN4vams3dig10ProgramAbi)'",
+               text),
+           256);  // grep has found none
+  CHECK_EQ(text, std::string());
   fs::remove_all(dir);
 }
 

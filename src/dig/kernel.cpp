@@ -1496,30 +1496,90 @@ void Kernel::resolveNets(const std::vector<uint32_t>& changedDrivers) {
   }
 }
 
-// Who runs next was woken when registers of primitives had been written (Plan::cells): the logic behind them settles first, also what is
-// evaluated by events of its own. Any order of the active events is one of the standard's (11.4.2).
-void Kernel::settleCells() {
+// The rule for primitives without a delay (flip-flops of a cell library): one gives its output at once, and all the logic behind it has
+// settled before the first `<=` of the time step is made. The plan has it as a process that writes with `<=` itself (Plan::cells), in the
+// same round as all the others. So who reads AT A MOMENT in that step, woken by another `<=`, has to find that logic settled. These do:
+//
+//   * a group of clocked processes, or one of them at time 0         RunGroup, RunMember
+//   * a process with an event list that the plan runs                RunExact
+//   * a thread                                                       Resume
+//   * a block that keeps its value until what it names changes, and  Evaluate, EvaluateSome: after all the others here
+//     reads more than that (Plan::Keep::Listed), by an event
+//   * the sweep, which may hold such blocks                          Sweep
+//
+// All else is a function, and is evaluated again when what it reads changes, or looks when the time step is over ($strobe, $monitor, a
+// dump). Where no order among these helps, a latch that closes in the same step, the primitive stays one (udp_plan.cpp, someoneTells).
+// A clocked process that writes with `=` needs none of this: it runs in the active region under the plan, too, and its variables have
+// their values before any `<=`.
+// (For whoever finds another reader: the other way is a region of their own for these registers, ahead of that of the `<=`. In a program
+// the kernels' cycle would have to be two.)
+bool Kernel::readsNow(const Event& ev) const {
+  switch (ev.kind) {
+    case Event::RunGroup:
+    case Event::RunMember:
+    case Event::RunExact:
+    case Event::Resume: return true;
+    case Event::Sweep: return !plan.naming.empty();
+    case Event::Evaluate:
+    case Event::EvaluateSome: return holdsKept(ev);
+    default: return false;
+  }
+}
+bool Kernel::isKept(uint32_t element) const {
+  return element >= netlist.units && element - netlist.units < plan.queuedUnits &&
+         plan.keep(element - netlist.units) == Plan::Keep::Listed;
+}
+// fn(element) for those that an evaluation is for, until it is true.
+template <class Fn>
+static bool anyElement(const Event& ev, Fn&& fn) {
+  if (ev.kind == Event::Evaluate) {
+    for (uint32_t i = 0; i < ev.b; ++i)
+      if (fn(ev.a + i)) return true;
+    return false;
+  }
+  for (uint64_t left = ev.x; left; left &= left - 1)
+    if (fn(ev.a + static_cast<uint32_t>(std::countr_zero(left)))) return true;
+  return false;
+}
+bool Kernel::holdsKept(const Event& ev) const {
+  return anyElement(ev, [&](uint32_t e) { return isKept(e); });
+}
+// `own`: the event whose turn it is, if it is an evaluation: it is carried out here.
+void Kernel::settleCells(const Event* own) {
   planRun.cellsMoved = false;
   EventQueue<Event>::List& due = sched.list(now);
   std::vector<Event> first;
-  do {
-    first.clear();
+  std::vector<uint32_t> kept;
+  if (own) first.push_back(*own);
+  for (;;) {
     uint32_t left = due.head;
     for (uint32_t i = due.head; i < due.size; ++i)
       due.items[i].evaluates() ? first.push_back(due.items[i]) : void(due.items[left++] = due.items[i]);
     due.size = left;
     if (due.done()) due.clear();
-    for (const Event& ev : first)
-      if (!finished) execute(ev);
-  } while (!first.empty() && !finished);
-  if (planRun.sweepQueued) sweepEvent();
+    if (first.empty() || finished) break;
+    for (const Event& ev : std::exchange(first, {}))
+      if (!holdsKept(ev)) {
+        if (!finished) execute(ev);
+      } else {
+        anyElement(ev, [&](uint32_t e) {
+          isKept(e) ? kept.push_back(e) : execute({.kind = Event::Evaluate, .a = e, .b = 1});
+          return finished;
+        });
+      }
+  }
+  for (uint32_t e : kept)
+    if (!finished) execute({.kind = Event::Evaluate, .a = e, .b = 1});
+  if (planRun.sweepQueued && !finished) sweepEvent();
 }
 
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(const Event& ev) {
   const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
-  if (planRun.cellsMoved && (reader || ev.kind == Event::RunGroup)) [[unlikely]]
-    settleCells();
+  if (planRun.cellsMoved && readsNow(ev)) [[unlikely]] {
+    settleCells(ev.evaluates() ? &ev : nullptr);
+    if (ev.evaluates()) return;
+  }
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
   // So does a group whose clock comes from that logic (step_order.h).
@@ -1630,13 +1690,13 @@ struct SlotClient {
   Kernel& s;
   void beginSlot(uint64_t t) {
     s.now = t;
-    s.statements = s.netlist.evaluated = 0;
+    s.statements = s.netlist.evaluated = 0, s.planRun.cellsMoved = false;
     s.stepBudget = s.eventBudget;
     if (s.vpiOn) s.vpiBeginSlot();  // the VPI of a mixed-signal run (as run()'s)
     if (s.finished) s.sched.stop();
   }
   void execute(const Event& ev) {
-    if (ev.evaluates() && !s.cycle.stale)
+    if (ev.evaluates() && !s.cycle.stale && !s.planRun.cellsMoved)
       s.evaluate(ev);
     else if (ev.kind == Event::Drive && !s.cycle.stale)
       s.arrive(ev);
@@ -1774,7 +1834,7 @@ void Kernel::start() {
     Kernel& s;
     void beginSlot(uint64_t t) {
       s.now = t;
-      s.statements = s.netlist.evaluated = 0;
+      s.statements = s.netlist.evaluated = 0, s.planRun.cellsMoved = false;
       s.stepBudget = s.eventBudget;
     }
     void execute(const Event& ev) { s.execute(ev); }

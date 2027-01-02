@@ -15,7 +15,8 @@
 - A compiled program could let a flip-flop that is a primitive (a cell of a library) take the data of behind the clock edge: beside clocked registers with `<= #1` and others without, where something
   waits for the data and the reset comes from a register. In releases too; `vera --run` was right.
 - A clock that the design or the bench divides with `<=` took the output of a flip-flop that is a primitive without a delay (a cell of a library) as it was before the edge, over a buffer, and
-  where somebody watches that output (`$monitor`, `@(...)`). Such a cell gives it at once, before any `<=`. `vera --run` and programs, in releases too.
+  where somebody watches that output (`$monitor`, `@(...)`). Such a cell gives it at once, before any `<=`. So did a block that a `<=` wakes and that reads the output without naming it
+  (`always @(q) h = p;`). `vera --run` and programs, in releases too.
 - A compiled program could pass over a block behind a primitive without a delay (`always @(p) h = r;`, `p` the output of such a flip-flop, `r` a register that the list leaves out): `h` kept its old
   value. In releases too; `vera --run` was right.
 - A compiled program never went on behind a `wait (...)` that names a register of the design itself (`wait (u.done);`, `wait (count == 5);`), not over a port or wire, where that register and others

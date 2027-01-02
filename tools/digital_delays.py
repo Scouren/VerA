@@ -16,6 +16,7 @@ in steps without delays when nobody can tell (src/dig/settled.cpp). The designs 
     that change inputs with the clock, and whose periods are longer or shorter than the longest path.
 """
 import random
+import re
 import sys
 
 GATES = {"not": 1, "buf": 1, "nand": 2, "nor": 2, "and": 2, "or": 2, "xor": 2, "xnor": 2, "nand3": 3, "mux": 3, "aoi": 4}
@@ -248,7 +249,11 @@ def delayed(seed):
             s += f"  always @(negedge clk) begin {rnd()} end\n"
         s += f"  always @({r.choice(['posedge', 'negedge'])} clk) {r.choice(['', f'#{r.uniform(0, half * .9):.6f} '])}{look}\n  always @(o) if (k === 99) k = 98;\n" if r.random() < .15 else \
              f"  always @({r.choice(['posedge', 'negedge'])} clk) {r.choice(['', f'#{r.uniform(0, half * .9):.6f} '])}{look}\n"
-        return "`timescale 1ns/1fs\n// prints\n" + s + "endmodule\n"
+        # A look at the very edge has a race with logic without a delay behind the inputs (11.4.2): every other bench looks 1 fs later.
+        at_edge = re.search(r"always @\((?:pos|neg)edge clk\) \$display", s)
+        if at_edge and seed % 2:
+            s = s.replace(at_edge[0], at_edge[0].replace("$display", "#0.000001 $display"))
+        return "`timescale 1ns/1fs\n// prints\n" + ("// race\n" if at_edge and not seed % 2 else "") + s + "endmodule\n"
     elif style == "offset":                       # inputs a while after the clock, while its changes are on their way
         a, b = sorted([r.uniform(0, half * .9), r.uniform(0, half * 1.8)])
         s += f"    #{turns * 2 * half:.6f} {look} {notes} $finish;\n  end\n  initial begin #{half * 5:.6f}; forever #{h} clk = ~clk; end\n"

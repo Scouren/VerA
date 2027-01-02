@@ -21,3 +21,9 @@ What a release carries beside VerA, with the licence of each in share/doc/vera/b
   it makes. The exception allows that under any terms.
 
 docs/conformance lists files of the VAMS Conformance Suite (https://github.com/OpenFAT/VAMS-Conformance-Suite) by name, with our results.
+
+What is not in this repository and in what is built of it:
+
+* libvamscore.a, and every program and library that VerA links, has parts of libstdc++ and libgcc in it. Free Software Foundation, GNU General Public
+  License version 3 with the GCC Runtime Library Exception 3.1, which lets them be passed on in such a combination under the terms of the
+  rest: https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html

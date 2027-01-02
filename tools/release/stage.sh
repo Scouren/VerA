@@ -25,7 +25,7 @@ cmake -S /vera -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=
   -DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DVAMS_COMMIT="${VERA_COMMIT:-unknown}" \
   -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -Wl,--exclude-libs,libstdc++.a:libgcc.a:libgcc_eh.a" \
   -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib/vera/llvm/lib'
-cmake --build /build --target vera vera-osdi-host vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev
+cmake --build /build --target vera vera-osdi-host vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev vamscore
 DESTDIR=/stage cmake --install /build > /dev/null
 mkdir -p "$root" && cp -r /stage/usr/. "$root"
 strip "$root/bin/vera" "$root/bin/vera-osdi-host"

@@ -28,6 +28,7 @@
 #include "digital_batch.h"
 #include "digital_code.h"
 #include "digital_fuse.h"
+#include "vams_core.h"
 #include "vams/base/stages.h"
 
 namespace vams::be {
@@ -36,9 +37,82 @@ using namespace digital;
 static constexpr size_t kMostBody =
     12000;  // instructions of a function with many branches that is compiled as well as LLVM can
 
+// vams_core_digital (runtime/vams_core.h) and the entries that hand it to libvamscore.a.
+static void emitTurns(Unit& x, const DigitalTurnSpec& turn, LLVMValueRef program, size_t imageBytes) {
+  const LLVMValueRef null = LLVMConstNull(x.ptr);
+  const auto table = [&](LLVMTypeRef type, std::vector<LLVMValueRef> values, const char* name) {
+    return values.empty() ? null : x.privateConstant(LLVMConstArray2(type, values.data(), values.size()), name);
+  };
+  const auto of = [&](const std::vector<DigitalTurnSpec::Value>& all, LLVMTypeRef type, const char* name, auto&& one) {
+    std::vector<LLVMValueRef> values;
+    for (const DigitalTurnSpec::Value& v : all) values.push_back(one(v));
+    return table(type, std::move(values), name);
+  };
+  const auto name = [&](const DigitalTurnSpec::Value& v) {
+    return x.cstring(v.name);
+  };
+  const auto kind = [&](const DigitalTurnSpec::Value& v) {
+    return LLVMConstInt(x.i8, v.kind, 0);
+  };
+  const auto place = [&](const DigitalTurnSpec::Value& v) {
+    return x.ci32(v.place);
+  };
+  const auto numbers = [&](const std::vector<uint32_t>& all, const char* label) {
+    std::vector<LLVMValueRef> values;
+    for (uint32_t v : all) values.push_back(x.ci32(v));
+    return table(x.i32, std::move(values), label);
+  };
+  std::vector<uint32_t> places;
+  for (const auto* all : {&turn.in, &turn.out})
+    for (const DigitalTurnSpec::Value& v : *all)
+      if (!turn.device) places.insert(places.end(), {v.decl, v.bit});
+  // ponytail: a kernel and three times the image; measured at 47 KB for a flip-flop and 620 KB for an RV32 system.
+  const uint32_t roughly = static_cast<uint32_t>(std::min<size_t>(sizeof(dig::Kernel) + 3 * imageBytes, UINT32_MAX));
+  LLVMValueRef fields[] = {x.ci32(VAMS_CORE_DIGITAL_VERSION),
+                           x.ci32(sizeof(vams_core_digital)),
+                           LLVMConstReal(x.f64, turn.tick),
+                           x.ci32(static_cast<uint32_t>(turn.in.size())),
+                           x.ci32(static_cast<uint32_t>(turn.out.size())),
+                           of(turn.in, x.ptr, "in_names", name),
+                           of(turn.out, x.ptr, "out_names", name),
+                           of(turn.in, x.i8, "in_kinds", kind),
+                           of(turn.out, x.i8, "out_kinds", kind),
+                           turn.device ? of(turn.in, x.i32, "in_states", place) : null,
+                           turn.device ? of(turn.out, x.i32, "out_fields", place) : null,
+                           x.ci32(static_cast<uint32_t>(turn.kept.size())),
+                           x.ci32(static_cast<uint32_t>(turn.carried.size())),
+                           numbers(turn.kept, "kept"),
+                           numbers(turn.carried, "carried"),
+                           x.ci32(turn.noValue),
+                           x.ci32(roughly),
+                           program,
+                           numbers(places, "places")};
+  const LLVMValueRef init = LLVMConstStructInContext(x.c, fields, static_cast<unsigned>(std::size(fields)), 0);
+  const LLVMValueRef record = LLVMAddGlobal(x.mod, LLVMTypeOf(init), (turn.symbol + "digital").c_str());
+  LLVMSetInitializer(record, init), LLVMSetGlobalConstant(record, 1);
+  const auto entry = [&](const char* own, const char* library, LLVMTypeRef result, std::vector<LLVMTypeRef> params,
+                         bool first) {
+    const LLVMValueRef f =
+        LLVMAddFunction(x.mod, (turn.symbol + own).c_str(),
+                        LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0));
+    std::vector<LLVMValueRef> args;
+    if (first) args.push_back(record);
+    for (unsigned i = 0; i < params.size(); ++i) args.push_back(LLVMGetParam(f, i));
+    if (first) params.insert(params.begin(), x.ptr);
+    const LLVMTypeRef type = LLVMFunctionType(result, params.data(), static_cast<unsigned>(params.size()), 0);
+    LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, f, "entry"));
+    const LLVMValueRef r = LLVMBuildCall2(x.b, type, LLVMAddFunction(x.mod, library, type), args.data(),
+                                          static_cast<unsigned>(args.size()), "");
+    result == x.voidTy ? LLVMBuildRetVoid(x.b) : LLVMBuildRet(x.b, r);
+  };
+  entry("open", "vams_turn_open", x.ptr, {x.ptr}, true);
+  entry("turn", "vams_turn", x.voidTy, {x.ptr, x.ptr}, false);
+  entry("close", "vams_turn_close", x.voidTy, {x.ptr}, false);
+}
+
 ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& bytes, const CodegenOptions& options,
                                  const TargetInfo& target, IrDump dump, const char* programName,
-                                 const DigitalModelSpec* model) {
+                                 const DigitalModelSpec* model, const DigitalTurnSpec* turn) {
   initLlvm();
   Unit x(options, target);
   x.digital = true;
@@ -46,7 +120,7 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
   Gen g(x, image);
   g.findDraws();
   CycleTables cycles;
-  const bool whole = !model && (!programName || programName == std::string_view(kOrdinaryProgram));
+  const bool whole = !model && !turn && (!programName || programName == std::string_view(kOrdinaryProgram));
   if (whole) cycles = emitCycles(x, image);
   g.clocks = cycles.numComponents != 0;
   g.derived = &cycles.derived;
@@ -274,6 +348,10 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
       LLVMSetLinkage(digital, LLVMExternalLinkage);
       LLVMSetVisibility(digital, LLVMHiddenVisibility);
     }
+    return finish(x, dump, true);
+  }
+  if (turn) {
+    emitTurns(x, *turn, x.privateConstant(progInit, "vd_program"), bytes.size());
     return finish(x, dump, true);
   }
   if (programName) {  // the digital half of a mixed design: the testbench's vams_mixed refers to it; or vams_vpi_main's

@@ -23,6 +23,8 @@
 #include "vams/sema/sema.h"
 #include "vams/base/stages.h"
 #include "../mixed/mixed_impl.h"
+#include "core_facts.h"
+#include "vams_core.h"
 
 namespace vams {
 namespace {
@@ -461,6 +463,73 @@ bool addMixedDigital(Compilation& c, const Options& options, const std::string& 
       options.emit == EmitKind::SharedLib || options.emit == EmitKind::StaticLib ? options.emit : EmitKind::Executable;
   std::string ir;
   return compileInto(sim, info, codegen, target, IrDump::None, "vd_mixed_program", nullptr, objects, ir, err);
+}
+
+// ---- the digital file of --emit=core (docs/core-mixed.md) -------------------------------------------
+// What a simulator's instance cannot have: there are thousands of them, on several threads, and the simulator prints and
+// keeps the files. Empty, or what it is.
+std::string notInTurns(const Sim& sim) {
+  for (const dig::Code& code : sim.codes)
+    for (const dig::Instr& in : code.ins) {
+      if (in.op != dig::SOp::SysTask) continue;
+      switch (static_cast<dig::Sys>(in.a)) {
+        case dig::Sys::Dumpfile:
+        case dig::Sys::Dumpvars:
+        case dig::Sys::Dumpports: return "a value change dump";
+        case dig::Sys::Save:
+        case dig::Sys::Incsave:
+        case dig::Sys::Restart: return "$save or $restart";
+        case dig::Sys::Reset: return "$reset";
+        case dig::Sys::SdfAnnotate: return "$sdf_annotate";
+        default: break;
+      }
+    }
+  for (const elab::Expr& x : sim.design.exprs)
+    if (x.op == elab::EOp::SysCall && x.a >= uint32_t(dig::Sys::Fopen) && x.a <= uint32_t(dig::Sys::Ferror) &&
+        x.a != uint32_t(dig::Sys::Sscanf))
+      return "a file that the design opens or reads (but by $readmemh and $readmemb)";
+  return {};
+}
+
+// A Verilog design by itself: its pins are the ports of its top module, a vector from its left bound to its right.
+int buildDigitalCore(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Front f(options, err, stderrIsTerminal);
+  if (f.status) return f.status;
+  Sim& sim = *f.sim;
+  renderCompilationDiagnostics(f.c, f.render, true, err);
+  const auto refused = [&](const std::string& what) {
+    err += "error[VA0902]: " + what + " in a digital file of --emit=core is not implemented yet\n";
+    return 1;
+  };
+  if (const std::string what = notInTurns(sim); !what.empty()) return refused(what);
+  const be::DigitalModelSpec ports = modelOf(sim, f.c, nullptr);
+  be::DigitalTurnSpec turn;
+  turn.symbol =
+      std::format("vera_v{}_{}__", VAMS_CORE_DIGITAL_VERSION, options.coreName.empty() ? ports.name : options.coreName);
+  turn.tick = ports.tick;
+  for (size_t i = 0; i < ports.portNames.size(); ++i) {
+    if (ports.portDir[i] == 3) return refused("the inout port `" + ports.portNames[i] + "`");
+    std::vector<be::DigitalTurnSpec::Value>& to = ports.portDir[i] == 1 ? turn.in : turn.out;
+    const elab::Decl& d = sim.design.objects[ports.portDecl[i]];
+    if (d.kind == elab::ObjKind::Real) {
+      to.push_back({ports.portNames[i], VAMS_CORE_TURN_NUMBER, 0, ports.portDecl[i], 0});
+      continue;
+    }
+    for (uint32_t bit = ports.portWidth[i]; bit-- > 0;) {
+      const int64_t index = d.range.left >= d.range.right ? d.range.right + int64_t(bit) : d.range.right - int64_t(bit);
+      to.push_back({!d.hasRange ? ports.portNames[i] : std::format("{}[{}]", ports.portNames[i], index),
+                    VAMS_CORE_TURN_BIT, 0, ports.portDecl[i], bit});
+    }
+  }
+  TargetInfo target;
+  if (!targetOf(options.codegen, target, err)) return 2;
+  dig::ProgramInfo info = programInfo(sim, f.c, options, Render{DiagContext{f.c.sm, &f.c.tokens}}, f.c.diags);
+  info.mixed = true;  // (the run's diagnostics alone)
+  const std::string bytes = imageOf(sim, info);
+  const ObjectCode code =
+      be::compileDigitalProgram(sim, bytes, options.codegen, target, IrDump::Emitted, nullptr, nullptr, &turn);
+  const int status = writeText(options, be::portableIr(code.ir), out, err);
+  return status || options.depfile.empty() ? status : writeDependencies(options, {&f.c}, err);
 }
 
 // A split design without analog modules: the digital half alone, as a program. `prefix`:

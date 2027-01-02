@@ -164,12 +164,12 @@ list(FILTER VAMS_SOURCES EXCLUDE REGEX "/src/simd/dispatch\\.cpp$")
 file(GLOB VAMSDIG_KERNEL CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/dig/*.cpp)
 set(VAMSDIG_SOURCES ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/src/elab/design.cpp ${CMAKE_SOURCE_DIR}/src/elab/eval.cpp
     ${CMAKE_SOURCE_DIR}/src/elab/systf.cpp ${CMAKE_SOURCE_DIR}/src/simd/dispatch.cpp
-    ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+    ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_turn.cpp)
 foreach(file ${VAMSDIG_KERNEL} ${CMAKE_SOURCE_DIR}/include/vams/dig/kernel.h ${CMAKE_SOURCE_DIR}/runtime/vams_dig_main.cpp
-        ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp)
+        ${CMAKE_SOURCE_DIR}/runtime/vams_dig_program.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_mixed.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_dig_lib.cpp ${CMAKE_SOURCE_DIR}/runtime/vams_turn.cpp)
   file(STRINGS ${file} quoted_includes REGEX "^[ \t]*#[ \t]*include[ \t]*\"")
   foreach(line ${quoted_includes})
-    if(NOT line MATCHES "\"(planner\\.h|image_io\\.h|vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams/simd/kernels\\.h|vams_model\\.h|vams_dig\\.h)\"")
+    if(NOT line MATCHES "\"(planner\\.h|image_io\\.h|vams/(dig|sim)/[a-z_]+\\.h|vams/elab/(design|eval|systf)\\.h|vams/base/[a-z_]+\\.h|vams/simd/kernels\\.h|vams_model\\.h|vams_dig\\.h|vams_core\\.h)\"")
       message(FATAL_ERROR "${file}: `${line}`: vamsdig may include only vams/dig, vams/sim, vams/base, vams/simd/kernels.h and vams/elab/{design,eval,systf} headers")
     endif()
   endforeach()
@@ -179,6 +179,23 @@ vams_pch(vamsdig)
 target_include_directories(vamsdig PUBLIC include runtime)
 target_link_libraries(vamsdig PUBLIC vamssim)
 set_target_properties(vamsdig PROPERTIES ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
+
+# --- libvamscore.a: what the digital file of --emit=core calls (docs/core-mixed.md) --------
+# The kernel with the C++ library and the unwinder in one object (tools/core_library.cmake). It takes GNU ld, for lld joins no sections of an
+# object, and the static C++ library: without them there is no such library, and only that output misses it.
+find_program(VAMS_GNU_LD NAMES ld.bfd ld)
+execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.a OUTPUT_VARIABLE VAMS_STATIC_CXX OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND ${VAMS_GNU_LD} --help OUTPUT_VARIABLE VAMS_GNU_LD_HELP ERROR_QUIET)
+if(CMAKE_OBJCOPY AND IS_ABSOLUTE "${VAMS_STATIC_CXX}" AND VAMS_GNU_LD_HELP MATCHES "force-group-allocation" AND NOT VAMS_SANITIZE)
+  add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/libvamscore.a
+    COMMAND ${CMAKE_COMMAND} -DCXX=${CMAKE_CXX_COMPILER} -DLD=${VAMS_GNU_LD} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DAR=${CMAKE_AR}
+            -DLIBS=$<TARGET_FILE:vamsdig>,$<TARGET_FILE:vamssim> -DOUT=${CMAKE_BINARY_DIR}/libvamscore.a -P ${CMAKE_SOURCE_DIR}/tools/core_library.cmake
+    DEPENDS vamsdig vamssim ${CMAKE_SOURCE_DIR}/tools/core_library.cmake VERBATIM COMMENT "Joining libvamscore.a")
+  add_custom_target(vamscore ALL DEPENDS ${CMAKE_BINARY_DIR}/libvamscore.a)
+  set(VAMS_CORE_LIBRARY ${CMAKE_BINARY_DIR}/libvamscore.a)
+else()
+  message(STATUS "no libvamscore.a: it takes GNU ld, objcopy and a static libstdc++ (--emit=core --digital has nothing to link with)")
+endif()
 
 # --- vamsvpi: everything before the back end, and `--run`: no LLVM ------------------------
 # The compiler has it, and so has a program that takes VPI applications: it elaborates its own source again (src/run/program_vpi.h).
@@ -522,4 +539,7 @@ if(VAMS_LTO_READY)
 endif()
 install(DIRECTORY stdlib DESTINATION ${CMAKE_INSTALL_DATADIR}/vera)
 install(FILES LICENSE NOTICE DESTINATION ${CMAKE_INSTALL_DOCDIR})
+if(VAMS_CORE_LIBRARY)
+  install(FILES ${VAMS_CORE_LIBRARY} DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera)
+endif()
 install(FILES runtime/vams_model.h runtime/vams_core.h include/vams/vpi/vpi_user.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/vera)

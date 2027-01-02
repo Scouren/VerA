@@ -79,6 +79,7 @@ struct CodegenOptions {
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
   bool coreValues = false;      // --values: of a device of --emit=core the operating-point values alone
   bool coreMessages = false;    // --messages: ... what its source prints
+  bool coreDigital = false;     // --digital: ... its digital half, or a Verilog design
   uint64_t coreSource = 0;      // of the files it is made of, as they stand: the same for a device and its values
   bool vectorMath = true;       // --no-vector-math: math functions once per lane in vector code (the same results)
   bool freezeParams = false;    // --freeze-params

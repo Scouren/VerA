@@ -15,6 +15,7 @@
 namespace vams {
 int buildDigitalExecutable(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 int buildDigitalLibrary(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
+int buildDigitalCore(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal);
 // `program`: its hash, and, if no application is called in it, the ordinary program of the design beside it (kOrdinaryProgram).
 struct VpiProgram;
 int compileForVpi(const Options& options, VpiProgram& program, std::vector<std::string>& objects, std::string& out,
@@ -41,11 +42,26 @@ struct DigitalModelSpec {
   bool part =
       false;  // the module has an analog part, whose descriptor refers to vams_digital_<name>: no descriptor here
 };
-// `model`: a library model (vams_model_<name>); else `programName` null: a program with
+// The digital file of --emit=core (vams_core_digital in runtime/vams_core.h): the record and the three entries of `symbol`.
+struct DigitalTurnSpec {
+  std::string symbol;  // vera_v16_<name>__
+  double tick = 1e-9;
+  struct Value {
+    std::string name;
+    uint8_t kind = 0;
+    uint32_t place = 0;          // of a mixed design: the device's state, or its field
+    uint32_t decl = 0, bit = 0;  // of pins
+  };
+  std::vector<Value> in, out;
+  bool device = false;  // of a mixed design
+  std::vector<uint32_t> kept, carried;
+  uint32_t noValue = 0xffffffffu;
+};
+// `turn`: the digital file of --emit=core; `model`: a library model (vams_model_<name>); else `programName` null: a program with
 // `main`; else the vd_program is that exported global (a mixed design's digital half).
 ObjectCode compileDigitalProgram(const dig::Kernel& kernel, const std::string& bytes, const CodegenOptions& options,
                                  const TargetInfo& target, IrDump dump, const char* programName,
-                                 const DigitalModelSpec* model = nullptr);
+                                 const DigitalModelSpec* model = nullptr, const DigitalTurnSpec* turn = nullptr);
 // digital_cycle.cpp: the components of the design (vd_component) with their kernels, as constant
 // tables of the module. No components: the program runs event by event; `note` says why.
 struct Unit;

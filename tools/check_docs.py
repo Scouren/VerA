@@ -62,7 +62,7 @@ def file_exists(name, document):
         if glob.glob(os.path.join(base, name)):
             return True
     if name.endswith(".a"):
-        return re.search(r"add_library\(%s\b" % re.sub(r"^lib|\.a$", "", os.path.basename(name)), tree()[1]) is not None
+        return re.search(r"add_(?:library|custom_target)\(%s\b" % re.sub(r"^lib|\.a$", "", os.path.basename(name)), tree()[1]) is not None
     pattern = re.escape(name).replace(r"\*", "[^/\n]*")
     if "conformance" in document and re.search(r"(^|/)%s$" % pattern, suite(), re.M):
         return True

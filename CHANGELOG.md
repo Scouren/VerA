@@ -17,6 +17,12 @@
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
 
+**Verilog designs for a circuit simulator**
+
+- `--emit=core --digital` writes a Verilog design as LLVM IR text, with a record of its pins and three entries: `open`, `turn`, `close`. The simulator calls `turn` at its accepted points and
+  learns what the pins are and when something digital happens next. It links with `libvamscore.a`, one object with the digital kernel, by any C compiler ([docs/core-mixed.md](docs/core-mixed.md)).
+  The digital half of a Verilog-AMS design is to come the same way.
+
 **`--emit=core` has interface version 15**
 
 - Events: `cross`, `above`, `timer`, `last_crossing`, `@(initial_step)`, `@(final_step)`, `analog initial` and `$bound_step`. An entry `watch` says what the model waits for, the simulator

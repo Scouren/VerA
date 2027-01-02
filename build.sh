@@ -92,7 +92,7 @@ for variant in $variants; do dig="$dig simd_$variant"; done
 for part in lib main mixed program; do dig="$dig runtime_vams_dig_$part"; done
 shared="src_gm_gm src_gm_gm_fma runtime_vams_pool"   # in both archives a generated library links
 archive vamsrt runtime_vams_main
-archive vamsstart runtime_vams_start
+archive vamsstart runtime_vams_start runtime_vams_unload
 archive vamssim $sim $shared
 archive vamstb runtime_vams_tb runtime_vams_tb_lib
 archive vamsdig $dig

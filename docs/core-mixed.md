@@ -42,7 +42,8 @@ Refused by name (`VA0902`): `inout` ports, `$fopen` and what reads files but `$r
 ## The library
 
 The digital kernel is C++. `libvamscore.a` is one object with the kernel, the C++ library and the unwinder in it (`tools/core_library.cmake`), in which only the names that the text calls can be seen. So every C compiler links
-it, also one whose own C++ library is another one: `zig cc`, `gcc`, `clang`. It needs the C library and its `libm`: glibc 2.35 or later that
+it, also one whose own C++ library is another one: `zig cc`, `gcc`, `clang`. A linker alone will do as well, and so a simulator can make
+a shared library of a digital file, open it and close it: `ld.lld -shared --eh-frame-hdr` with the object, `libvamscore.a`, and the `libc.so.6`, `libm.so.6` and loader that the simulator has loaded itself. It needs the C library and its `libm`: glibc 2.35 or later that
 of a release, for a library that VerA is built with elsewhere the one of that system. It does not go with musl: nine names are missing there. The text is for LLVM 15 or later, as every text of `--emit=core` is.
 
 An analog device needs no library, and its text is not touched by any of this.

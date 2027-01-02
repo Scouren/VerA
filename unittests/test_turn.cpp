@@ -1,10 +1,12 @@
 // The digital file of --emit=core (docs/core-mixed.md), in the hands of a C program: tests/host/turn_host.c has the circuits.
 #include "helpers.h"
 
+#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
+#include "../runtime/vams_core.h"
 #include "vams/backend/codegen.h"
 
 using namespace vams;
@@ -92,6 +94,31 @@ TEST(a_c_host_drives_digital_files) {
                text),
            256);  // grep has found none
   CHECK_EQ(text, std::string());
+
+  // A library of it that lld makes alone, as a simulator without a compiler does: when it is closed it is gone, and nothing
+  // of it is left for exit().
+  if (!findLld().empty()) {
+    std::ifstream in(dir / "count.o", std::ios::binary);
+    const std::string object{std::istreambuf_iterator<char>(in), {}}, file = (dir / "count.so").string();
+    std::vector<std::string> flags{"-shared", "--eh-frame-hdr", "-z", "defs", library.string()};
+    for (const char* name : {"exit", "fmod", "__tls_get_addr"}) {  // libc, libm and the loader
+      Dl_info at{};
+      CHECK(dladdr(dlsym(RTLD_DEFAULT, name), &at) != 0);
+      flags.push_back(at.dli_fname);
+    }
+    const auto linked = linkWithLld({&object, 1}, flags);
+    if (!linked) return ut::fail(__FILE__, __LINE__, linked.error());
+    std::ofstream(file, std::ios::binary) << *linked;
+    void* const loaded = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!loaded) return ut::fail(__FILE__, __LINE__, dlerror());
+    const auto open = reinterpret_cast<vams_core_open*>(dlsym(loaded, "vera_v16_count__open"));
+    const auto close = reinterpret_cast<vams_core_close*>(dlsym(loaded, "vera_v16_count__close"));
+    void* const instance = open ? open(nullptr) : nullptr;
+    CHECK(instance && close);
+    if (instance && close) close(instance);
+    dlclose(loaded);
+    CHECK(!dlopen(file.c_str(), RTLD_NOW | RTLD_NOLOAD));
+  }
   fs::remove_all(dir);
 }
 

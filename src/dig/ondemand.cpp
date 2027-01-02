@@ -560,7 +560,7 @@ void Kernel::runRecipe(uint32_t number) {
   curScope = savedScope;
 }
 
-// The running thread is about to write something the logic reads.
+// Something that the logic reads is about to change.
 void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
   if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || !plan.goesBy(obj)) return;

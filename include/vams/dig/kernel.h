@@ -981,6 +981,11 @@ struct Kernel : elab::ExprEval {
   void tieKnots(uint32_t net);
   bool aloneIn(uint32_t knot, uint32_t obj) const;
   void keepForLogic(uint32_t obj, uint32_t elem);
+  // A net is about to change by an event: as a variable does (Kernel::writeNarrow).
+  void netMoves(uint32_t net, uint32_t elem) {
+    if (hot.lazy) [[unlikely]]
+      keepForLogic(net, elem);
+  }
   // May a unit of the sweep be evaluated now? Asked by whoever wants its value although nothing that it waits for has
   // changed: a reader of a cell (touchUnit, makeRecipe), and the components when they leave (sweepAnew). Everything
   // else goes through `mark`: a change.

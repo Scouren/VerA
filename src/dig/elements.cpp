@@ -425,6 +425,7 @@ struct ElementRunOf {
     LogicVec& cur = k.vals[out.cell];
     const Planes diff = differing(cur, out.lo, out.width, v);
     if (!(diff.a | diff.b)) return;
+    k.netMoves(out.net, out.elem);
     flipBits(cur, out.lo, out.width, diff);
     written(out, diff.a | diff.b);
   }
@@ -527,6 +528,7 @@ void Kernel::drive(uint32_t d, const LogicVec& v) {
   LogicVec next = cur;
   lv::assignPart(next, out.lo, v);
   if (next == cur) return;
+  netMoves(out.net, out.elem);
   cur.swap(next);
   changed(out.net, Change{.elem = out.elem, .element = true});
 }

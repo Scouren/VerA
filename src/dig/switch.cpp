@@ -204,6 +204,7 @@ void Kernel::solveSwitchGroup(uint32_t obj0, uint32_t elem0) {
       if (strengthOnly) strengthChanged(v.obj);
       continue;
     }
+    netMoves(v.obj, v.elem);
     cur = std::move(nv);
     changed(v.obj);
   }

@@ -1024,6 +1024,7 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
       if (strengthOnly) strengthChanged(obj);
       return;
     }
+    netMoves(obj, elem);
     cur = only->value;
     changed(obj);
     return;
@@ -1079,6 +1080,7 @@ void Kernel::resolveNet(uint32_t obj, uint32_t elem) {
     if (strengthOnly) strengthChanged(obj);
     return;
   }
+  netMoves(obj, elem);
   cur = std::move(nv);
   changed(obj);
 }
@@ -1151,6 +1153,7 @@ void Kernel::resolveBits(uint32_t obj, uint32_t elem, uint32_t lo, uint32_t widt
     strength[lo + i] = packed;
     const Bit value = sim::valueOf(r);
     if (value == cur.bit(lo + i)) continue;
+    if (!diff) netMoves(obj, elem);
     cur.setBit(lo + i, value);
     diff |= uint64_t(1) << i;
   }
@@ -1562,6 +1565,7 @@ void Kernel::execute(const Event& ev) {
       p.active = false;
       LogicVec& cur = objVal(ev.a, ev.b);
       if (cur == p.target) return;
+      netMoves(ev.a, ev.b);
       cur = p.target;
       changed(ev.a);
       return;
@@ -1578,6 +1582,7 @@ void Kernel::execute(const Event& ev) {
         if (own[i].lo == 0 && own[i].hi == 0) nv.setBit(i, Bit::X);
       LogicVec& cur = objVal(ev.a, ev.b);
       if (cur == nv) return;
+      netMoves(ev.a, ev.b);
       cur = std::move(nv);
       changed(ev.a);
       return;

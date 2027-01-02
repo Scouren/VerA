@@ -229,6 +229,7 @@ void Kernel::driveUnit(const ContAssign& a, Planes v) {
     LogicVec& cur = objVal(obj, dr.elem);
     const Planes diff = differing(cur, lo, dr.width, {v.a >> pos, v.b >> pos});
     if (!(diff.a | diff.b)) continue;
+    netMoves(obj, dr.elem);
     flipBits(cur, lo, dr.width, diff);
     changed(obj, {dr.elem, lo, diff.a | diff.b});
   }
@@ -248,6 +249,7 @@ void Kernel::driveWide(const ContAssign& a, const LogicVec& value, uint32_t obj,
     LogicVec next = cur;
     lv::assignPart(next, dr.lo, lv::select(v, pos, dr.width));
     if (next == cur) continue;
+    if (tell) netMoves(o, dr.elem);
     cur = std::move(next);
     if (tell) changed(o, {dr.elem});
   }

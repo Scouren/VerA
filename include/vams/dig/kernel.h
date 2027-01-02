@@ -1099,7 +1099,7 @@ struct Kernel : elab::ExprEval {
   void mark(uint32_t unit);
   void requestSweep();
   void queueSweep();
-  void markReaders(uint32_t obj, const Change& c);
+  void markReaders(uint32_t obj, const Change& c, bool again = false);
   void markSwept(uint32_t obj, const Change& c, uint64_t mask);
   bool isArmed(uint32_t unit) const { return planRun.armed[unit >> 6] >> (unit & 63) & 1; }
   bool sweepReads(uint32_t obj);

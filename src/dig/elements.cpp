@@ -456,7 +456,9 @@ void Kernel::wakeReaders(uint32_t obj, const Change& c) {
 // Marks what of the static schedule reads a change. An element (dig/netlist.h) gives everything that reads its net a
 // turn, whatever bits have changed: a unit with events of its own gets its event, and the sweep comes, though none of its
 // units need be dirty.
-void Kernel::markReaders(uint32_t obj, const Change& c) {
+// `again`: a change of the past, for the sweep alone, that did not hear of it then (Kernel::unhide). The units with events of their own did:
+// a block that keeps its value would run twice, and the second time on what has changed since.
+void Kernel::markReaders(uint32_t obj, const Change& c, bool again) {
   if (netlist.fans[obj].units) return;  // (they are among the calls: Kernel::wakeReaders)
   const uint64_t mask = c.mask && objects[obj].width <= 64 ? c.mask << c.lo : ~uint64_t(0);
   if (!plan.queuedUnits && !(cycle.hide && planRun.unran)) return markSwept(obj, c, mask);
@@ -467,7 +469,7 @@ void Kernel::markReaders(uint32_t obj, const Change& c) {
       const bool reads = changed && f->mask & mask;
       if (!(reads || turns) || !isArmed(f->unit)) continue;
       if (f->unit < plan.queuedUnits) {
-        run.wake(netlist.units + f->unit, 1);
+        if (!again) run.wake(netlist.units + f->unit, 1);
         continue;
       }
       run.flush();

@@ -491,7 +491,7 @@ void Kernel::unhide() {
   if (settled_) unsettle();
   for (CycleRun::Before& b : before) {  // ... and what was written since is still to come
     std::swap(vals[b.slot], b.value);
-    markReaders(b.obj, {b.elem});
+    markReaders(b.obj, {b.elem}, true);
   }
 }
 

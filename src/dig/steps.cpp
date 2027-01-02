@@ -82,6 +82,8 @@ struct KernelStep {
     for (uint32_t i = 0; i < c.comps.size() && !watched; ++i)
       if (c.comps[i].pending && (k.program->components[i].flow & vd_component::kOwnClocks))
         watched = c.netLater || k.planRun.sweepDirty || !k.loadExternal(i, false, true);
+    // ... and what they write with `<= #d` comes at its time, where anything happens before that.
+    watched = watched || (c.delay && !k.cycleMayBeEarly());
     return !watched &&
            k.program->numMembers == k.plan.members.size();  // (else a process of a group runs beside the kernels)
   }
@@ -285,11 +287,20 @@ uint32_t Kernel::ownEdges(uint32_t which) {
   return woken;
 }
 
+// Whether nothing happens before all that a cycle writes has come, also by the clocks that it makes itself. (sleep_: the
+// thread that has just stopped goes on then.)
+bool Kernel::cycleMayBeEarly() const {
+  const CycleRun& c = cycle;
+  uint64_t next;
+  return c.mayEarly && !dumping() && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) &&
+         (!sleep_ || sleep_ > c.delay);
+}
+
 // Whether the cycle has to wait for the delay of what it writes: something happens before that. (Components whose
 // groups have different delays leave then.)
 bool Kernel::cycleWaits() {
   CycleRun& c = cycle;
-  uint64_t least = UINT64_MAX, most = 0, next;
+  uint64_t least = UINT64_MAX, most = 0;
   auto delays = [&](const CycleRun::Component& x, uint64_t& low, uint64_t& high) {
     for (uint32_t g = 0; g < plan.groups.size(); ++g)
       if (x.fired >> plan.bitOf(g) & 1)
@@ -297,9 +308,7 @@ bool Kernel::cycleWaits() {
   };
   for (const CycleRun::Component& x : c.comps)
     if (x.pending) delays(x, least, most);
-  if (!most || (c.mayEarly && !dumping() && sched.idleNow() && (!sched.nextAfterNow(next) || next > now + c.delay) &&
-                (!sleep_ || sleep_ > c.delay)))
-    return false;       // (sleep_: the thread that has just stopped goes on then)
+  if (!most || cycleMayBeEarly()) return false;
   if (least != most) {  // those without a delay go on
     for (uint32_t i = 0; i < c.comps.size(); ++i) {
       uint64_t low = UINT64_MAX, high = 0;

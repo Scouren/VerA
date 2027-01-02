@@ -1080,6 +1080,7 @@ struct Kernel : elab::ExprEval {
   void groupEvent(uint32_t group, std::vector<uint32_t>* woken = nullptr);
   void queueCycle();
   bool cycleWaits();
+  bool cycleMayBeEarly() const;
   void lookForUnknown(uint32_t comp);
   void cycleGroup(uint32_t group, bool direct = false);  // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {                // ... this one

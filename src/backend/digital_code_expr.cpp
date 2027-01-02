@@ -743,7 +743,7 @@ Val Gen::ex(uint32_t id) {
         a = Or(a, v.a);
         b = Or(b, v.b);
       }
-      return Val{joinedParts(x, a), joinedParts(x, b)};
+      return Val{a, b};
     }
     case EOp::Resolve: {  // (as elab::ExprEval::evalVec)
       const LLVMValueRef all = cv(e.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << e.width) - 1), zero = cv(0);

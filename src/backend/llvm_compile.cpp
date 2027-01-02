@@ -59,9 +59,13 @@ OrderOptions orderOptions(const CodegenOptions& o) {
 // pipeline begins with, in its order, so that they find little to do the second time.
 std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm) {
   std::string error;
-  const bool parity = hasParity(mod), bits = hasBits(mod);
-  if (parity || bits) {
-    error = runPasses(mod, "function(simplifycfg,sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
+  unsigned major = 0, minor = 0, patch = 0;
+  LLVMGetVersion(&major, &minor, &patch);
+  const bool parity = hasParity(mod), bits = hasBits(mod), repeats = loopsOnRepeats(major);
+  if (parity || bits || repeats) error = runPasses(mod, "function(simplifycfg,sroa,early-cse)", tm);
+  if (error.empty() && repeats) freezeRepeats(mod);
+  if (error.empty() && (parity || bits)) {
+    error = runPasses(mod, "function(instcombine<no-verify-fixpoint>,simplifycfg)", tm);
     if (error.empty() && parity) foldParity(mod);
     if (error.empty() && bits) foldBits(mod);
 #ifdef VAMS_CHECK_PASSES

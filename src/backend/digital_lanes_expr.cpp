@@ -548,7 +548,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         }
         pos += wp;
       }
-      return V{joinedParts(x, a), unk ? joinedParts(x, unk) : nullptr, need};
+      return V{a, unk, need};
     }
     case EOp::Repl: {
       V v = ex(e.b, std::min(k.exprs[e.b].width, need));

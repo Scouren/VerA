@@ -546,7 +546,15 @@ FlowKernel Flow::make(const std::string& prefix) {
   out.single = !edges ? out.run : runFunction("_single", false, wake, tick, edges, out.check);
   out.window = windowFunction(wake, tick, edges);
   out.edges = edges;
-  for (uint32_t p = 0; p < views.size(); ++p) out.views.push_back(viewFunction(p));
+  findEqualViews();
+  out.views.assign(views.size(), nullptr);
+  size_t sharedViews = 0;
+  for (Twins& t : equalViews)
+    if (viewFunctions(t)) sharedViews += t.members.size() - 1;
+  for (uint32_t p = 0; p < views.size(); ++p)
+    if (!out.views[p]) out.views[p] = viewFunction(p);
+  if (testSwitch("VERA_DIG_STATS") >= '3' && !views.empty())
+    std::fprintf(stderr, "vera digital: %zu views, %zu of them equal to another\n", views.size(), sharedViews);
   out.bytes = static_cast<uint32_t>((stateEnd + 63) / 64 * 64);
   out.parts = static_cast<uint32_t>(parts.size()), out.logic = numLogic;
   for (const Clock& x1 : clocks) out.clockNets = out.clockNets || x1.net;
@@ -593,7 +601,7 @@ FlowKernel emitFlow(Unit& x, Design& d, const Shape& c, Uniforms& uniforms, cons
       d.loose.clear();
       if (f.fn) deleteFunction(f.fn);
       for (size_t i = f.out.made.size(); i-- > 0;) deleteFunction(f.out.made[i]);
-      if (!f.wholes.empty()) {  // not with one function for equal parts, then
+      if (!f.wholes.empty() || !f.equalViews.empty()) {  // not with one function for equal parts, then
         if (testSwitch("VERA_DIG_STATS") >= '3')
           std::fprintf(stderr, "vera digital: no equal parts: %s\n", r.why.c_str());
         mayShare = false;

@@ -325,6 +325,12 @@ struct Flow : FlowBody {
   std::vector<Part> logicOfWholes(const std::vector<uint32_t>& chosen,
                                   const std::function<std::set<uint32_t>&(uint32_t)>& below) const;
   void findTwins();
+  static std::string keyOf(Shape& s);
+  Twins twinsOf(const std::vector<std::pair<uint32_t, Shape>>& all) const;  // (part or view, its shape)
+  std::vector<Twins> equalViews;                                            // `members`: views
+  void findEqualViews();
+  bool viewFunctions(Twins& t);  // false: not worth it
+  void seatRefs(Twins& t);
   void shareTrial();    // what the trial run of the first has found holds for the others
   void shareShadows();  // what waits in one of them waits in all
   void seatTwins(Twins& t);
@@ -453,6 +459,7 @@ struct Flow : FlowBody {
   LLVMValueRef windowFunction(LLVMValueRef wake, LLVMValueRef tick, LLVMValueRef edges);
   // Nets that others read (Shape::outs), when somebody looks.
   LLVMValueRef viewFunction(uint32_t part);
+  LLVMValueRef endView();
 
   void tellLayout();  // VERA_DIG_STATS=4: where everything lies in the state
 

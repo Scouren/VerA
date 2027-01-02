@@ -48,7 +48,9 @@ using be::ObjectCache;
 
 // Runs a program in `dir` and waits for it; its output goes to `log`. Returns the exit
 // status, 128 + the signal that ended it, or -1 if it could not be started.
-int run(const std::vector<std::string>& args, const fs::path& dir, const fs::path& log) {
+// `program`: its file, where that is not args[0].
+int run(const std::vector<std::string>& args, const fs::path& dir, const fs::path& log, std::string program = {}) {
+  if (program.empty()) program = args[0];
   std::vector<char*> argv;
   for (const std::string& a : args) argv.push_back(const_cast<char*>(a.c_str()));
   argv.push_back(nullptr);
@@ -58,7 +60,7 @@ int run(const std::vector<std::string>& args, const fs::path& dir, const fs::pat
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   posix_spawn_file_actions_addchdir_np(&actions, dir.c_str());
   pid_t pid = 0;
-  int rc = posix_spawnp(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+  int rc = posix_spawnp(&pid, program.c_str(), &actions, nullptr, argv.data(), environ);
   posix_spawn_file_actions_destroy(&actions);
   if (rc != 0) return -1;
   int status = 0;
@@ -213,6 +215,20 @@ std::expected<void, std::string> writeOutput(const std::string& output, std::str
     at += static_cast<size_t>(n);
   }
   if (fd < 0 || ::close(fd) != 0 || at != bytes.size()) return std::unexpected("cannot write " + output);
+  return {};
+}
+
+// The objects as files in `dir`, and their names to `args`: relative ones, so that nothing of the directory gets into
+// the output.
+std::expected<void, std::string> writeObjects(std::span<const std::string> objects, const fs::path& dir,
+                                              std::vector<std::string>& args) {
+  for (size_t i = 0; i < objects.size(); ++i) {
+    args.push_back(std::format("unit{}.o", i));
+    std::ofstream out(dir / args.back(), std::ios::binary);
+    out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
+    out.close();  // a full disk shows here
+    if (!out) return std::unexpected("cannot write " + (dir / args.back()).string());
+  }
   return {};
 }
 
@@ -433,15 +449,7 @@ class Linker {
                                    std::max<uint64_t>(cache->limitBytes() / 4, 1)));
       }
     }
-    for (size_t i = 0; i < linked.size(); ++i) {
-      // A relative name: nothing of the temporary directory gets into the output.
-      std::string file = std::format("unit{}.o", i);
-      std::ofstream out(dir->path / file, std::ios::binary);
-      out.write(linked[i].data(), static_cast<std::streamsize>(linked[i].size()));
-      out.close();
-      if (!out) return std::unexpected("cannot write " + (dir->path / file).string());
-      args.push_back(std::move(file));
-    }
+    if (Result ok = writeObjects(linked, dir->path, args); !ok) return ok;
     for (const fs::path& lib : libraries) args.push_back(lib.string());
     args.insert(args.end(), plan.after.begin(), plan.after.end());
 
@@ -528,6 +536,25 @@ std::string findLld() {
   return found;
 }
 
+std::expected<std::string, std::string> linkWithLld(std::span<const std::string> objects,
+                                                    const std::vector<std::string>& flags) {
+  const std::string lld = findLld();
+  if (lld.empty())
+    return std::unexpected("the linker `ld.lld` (LLVM's lld) is not on the PATH ($VERA_LD_LLD names another place)");
+  TempDir dir;
+  if (!dir.error.empty()) return std::unexpected(dir.error);
+  std::vector<std::string> args{"ld.lld", "-o", "linked"};  // the name decides which linker lld is
+  if (auto ok = writeObjects(objects, dir.path, args); !ok) return std::unexpected(ok.error());
+  args.insert(args.end(), flags.begin(), flags.end());
+  const int status = run(args, dir.path, dir.path / "link.log", lld);
+  std::string bytes = status == 0 ? slurp(dir.path / "linked") : std::string();
+  if (!bytes.empty()) return bytes;
+  std::string command = lld;
+  for (size_t i = 1; i < args.size(); ++i) command += " " + args[i];
+  return std::unexpected(
+      std::format("`{}` failed with status {}:\n{}\ncommand: {}", lld, status, slurp(dir.path / "link.log"), command));
+}
+
 // Which linker, and whether LTO can be used: it needs the run-time libraries as bitcode
 // (built when clang was there, CMakeLists.txt) and an lld that reads that bitcode and ours.
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services) {
@@ -575,13 +602,7 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
     std::string archiver = options.archiver;
     if (archiver.find('/') != std::string::npos) archiver = fs::absolute(archiver, ec).string();
     std::vector<std::string> args{archiver, "rcs", fs::absolute(output, ec).string()};
-    for (size_t i = 0; i < objects.size(); ++i) {
-      args.push_back(std::format("unit{}.o", i));
-      std::ofstream out(dir.path / args.back(), std::ios::binary);
-      out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
-      out.close();  // a full disk shows here
-      if (!out) return std::unexpected("cannot write " + (dir.path / args.back()).string());
-    }
+    if (auto ok = writeObjects(objects, dir.path, args); !ok) return ok;
     int status = run(args, dir.path, dir.path / "link.log");
     if (status == 0) return {};
     if (status < 0) return std::unexpected("cannot run `" + args[0] + "` (needed to produce `" + output + "`)");

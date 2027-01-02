@@ -18,13 +18,8 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
-#include <filesystem>
 #include <format>
-#include <fstream>
 #include <mutex>
-
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "../../runtime/vams_model.h"
 #include "llvm_unit.h"
@@ -314,42 +309,6 @@ class ImageBuilder {
   std::vector<LLVMValueRef> entries_;
 };
 
-// ---- ld.lld: AMD's loader takes a shared object, LLVM writes a relocatable one ------------------
-std::string linkCodeObject(const std::string& object, std::string& error) {
-  namespace fs = std::filesystem;
-  const std::string lld = findLld();
-  if (lld.empty()) {
-    error =
-        "an AMD GPU image needs the linker `ld.lld` (LLVM's lld), which is not on the PATH ($VERA_LD_LLD names "
-        "another place)";
-    return {};
-  }
-  std::string dir = (fs::temp_directory_path() / "vera-gpu-XXXXXX").string();
-  if (!mkdtemp(dir.data())) {
-    error = "cannot make a temporary directory for the link of a GPU image";
-    return {};
-  }
-  const std::string in = dir + "/image.o", out = dir + "/image.hsaco";
-  std::ofstream(in, std::ios::binary).write(object.data(), static_cast<std::streamsize>(object.size()));
-  std::string result;
-  pid_t child = fork();
-  if (child == 0) {
-    execl(lld.c_str(), "ld.lld", "-shared", in.c_str(), "-o", out.c_str(), static_cast<char*>(nullptr));
-    _exit(127);
-  }
-  int status = 0;
-  if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    error = "the link of an AMD GPU image with `" + lld + "` failed";
-  } else {
-    std::ifstream f(out, std::ios::binary);
-    result.assign(std::istreambuf_iterator<char>(f), {});
-    if (result.empty()) error = "`" + lld + "` wrote no GPU image";
-  }
-  std::error_code ignored;
-  fs::remove_all(dir, ignored);
-  return result;
-}
-
 }  // namespace
 
 // ---- targets and what they refuse --------------------------------------------------------------
@@ -476,7 +435,11 @@ std::string emitBytes(LLVMModuleRef mod, LLVMTargetMachineRef tm, const GpuTarge
   }
   std::string bytes(LLVMGetBufferStart(buffer), LLVMGetBufferSize(buffer));
   LLVMDisposeMemoryBuffer(buffer);
-  return gpu.kind == GpuTarget::Amdgcn ? linkCodeObject(bytes, error) : bytes;
+  if (ptx) return bytes;
+  auto image = linkWithLld({&bytes, 1}, {"-shared"});  // AMD's loader takes a shared object
+  if (image) return std::move(*image);
+  error = "cannot link an AMD GPU image: " + image.error();
+  return {};
 }
 
 }  // namespace

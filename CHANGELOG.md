@@ -1,5 +1,23 @@
 # Changelog
 
+## v0.30.3 — 2027-01-01
+
+**Wrong results, mended**
+
+- Mixed designs lost analog events. Where a digital process answered an event at the time of the event and took its cause away (`@(cross(V(v) - 1, 1))` in both halves, and the digital one
+  resets the integrator), the analog block never saw the event: of 5 crossings it counted 1, or none. So with `above`, and with a crossing in the last step before the digital half changes a
+  voltage by its own clock. What has happened at a time stays happened now, and is there once in each half. A host that drives a device itself says `VAMS_STATE_KEEP_EVENTS`, which is new
+  ([docs/user/host/state.md](docs/user/host/state.md#events-inside-a-step)).
+- `last_crossing` of a value that a digital change throws over the threshold named a time within the step before the change: 16 ns for a jump at 20 ns after a step of 8 ns. It is the time of the
+  jump now.
+- The value change dump of a compiled program could show changes of a variable too late, or not at all: a variable of an `always @*` block that had not run yet when the clocked logic ran for the
+  first time, and that nothing else reads; and a variable that a clocked block writes with `=` beside others with `<= #d`, which changed `d` too late. What the program printed was right, and so
+  was the dump of `vera --run`. A dump that shows a variable of the second kind takes longer now (16 such blocks: 0.155 s for 0.050 s).
+- Mixed designs in long runs with a fine precision: from 1e12 ticks on (1 ms at 1 fs) the digital half ran up to a few ticks ahead of the analog one, so what it does a few fs after the last
+  point still happened.
+- A compiled program could take a race otherwise than `vera --run` does, where a block on a clock that the design divides itself reads what a test bench writes in the same time step. The
+  standard leaves that order open, but a program is to do what `vera --run` does.
+
 ## v0.30.2 — 2027-01-01
 
 **Wrong results, mended**

@@ -44,6 +44,8 @@ class StructuredDevice final : public Device {
   void accept() override { now_->accept(); }
   bool acceptWaveforms() override { return now_->acceptWaveforms(); }
   bool holdsWaveforms() const override { return now_->holdsWaveforms(); }
+  void keepEvents() override { now_->keepEvents(); }
+  bool holdsCrossings() const override { return now_->holdsCrossings(); }
   void reset() override { now_->reset(); }
   bool noise(const DevicePoint& point, std::vector<NoiseGen>& out, std::string& why) override {
     return now_->noise(point, out, why);

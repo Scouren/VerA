@@ -94,6 +94,14 @@ bool AmirMachine::acceptWaveforms() {
   return true;
 }
 
+bool AmirMachine::holdsCrossings() const {
+  return std::ranges::any_of(opsNext_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_CROSSING) != 0; });
+}
+
+void AmirMachine::keepEvents() {
+  for (size_t k = 0; k < ops_.size(); ++k) vams_op_keep_event(&ops_[k], &opsNext_[k]);
+}
+
 struct AmirMachine::Impl {
   AmirMachine& self;
   const AmirModule& m;

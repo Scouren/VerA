@@ -1,0 +1,37 @@
+//@ args: --run
+// What has happened at a time stays happened (LRM 8.4.5, 5.10.3). The digital half answers an event at the time of the event, and the
+// analog half solves that time again, far from the crossing: each event is there once in the end, in both halves.
+//! analysis tran
+//! solve
+//! print none
+//! time 0, 1n, 2n, 3n, 4n, 5n, 6n
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module event_once(v, a, b);
+  inout v, a, b;
+  electrical v, a, b;
+  // A relaxation oscillator: the digital half resets the integrator.
+  reg rst;
+  integer rising, above_one, digital;
+  initial begin rst = 0; digital = 0; end
+  always @(cross(V(v) - 1, 1)) begin digital = digital + 1; rst = 1; #0.1 rst = 0; end
+  // `a` comes to 1 V at 2 ns. The first answer throws `b` over another level, the second takes both back, all of it at one time.
+  reg up, down;
+  integer both_ways, over, timed, answers;
+  initial begin up = 0; down = 0; answers = 0; end
+  always @(cross(V(a) - 1, 0, 1p)) up = 1;
+  always @(cross(V(b) - 0.5, 1)) begin answers = answers + 1; up = 0; down = 1; end
+  analog begin
+    @(initial_step) begin rising = 0; above_one = 0; both_ways = 0; over = 0; timed = 0; end
+    V(v) <+ idt(0.8e9, 0, rst);
+    @(cross(V(v) - 1, 1)) rising = rising + 1;
+    @(above(V(v) - 1)) above_one = above_one + 1;
+    V(a) <+ down ? 0 : 0.5e9 * $abstime;
+    V(b) <+ up ? 1 : 0;
+    @(cross(V(a) - 1, 0, 1p)) both_ways = both_ways + 1;
+    @(above(V(b) - 0.5)) over = over + 1;
+    @(timer(2n, 0)) timed = timed + 1;
+    $strobe("%.4f ns  v %.3f: cross %0d above %0d digital %0d | a %.1f b %.1f: cross %0d above %0d timer %0d digital %0d", $abstime * 1e9,
+            V(v), rising, above_one, digital, V(a), V(b), both_ways, over, timed, answers);
+  end
+endmodule

@@ -204,8 +204,11 @@ struct Mixed : RunnerCore {
     return lines;
   }
 
+  // By how many ticks two times may differ that are meant to be one: never a tick, however long the run is.
+  static double hair(double ticks) { return std::min(1e-12 * std::fabs(ticks) + 1e-9, 0.5); }
   uint64_t tickAtOrBefore(double t) const {
-    double k = std::floor(t / tick * (1 + 1e-12) + 1e-9);
+    const double ticks = t / tick;
+    double k = std::floor(ticks + hair(ticks));
     return k < 0 ? 0 : static_cast<uint64_t>(k);
   }
   uint64_t tickNear(double t) const {
@@ -216,7 +219,7 @@ struct Mixed : RunnerCore {
     // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
     const double perSecond = std::round(1.0 / tick);
     double t = tick < 1.0 ? static_cast<double>(k) / perSecond : static_cast<double>(k) * tick;
-    return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
+    return std::fabs(t - target) <= std::min(1e-12 * std::fabs(target), 0.5 * tick) ? target : t;
   }
   // LRM 8.4.3.2: a probe a digital process reads that changed at a solution: the monitor
   // events of that time see it, also where nothing digital happens (an empty slot).
@@ -247,6 +250,14 @@ struct Mixed : RunnerCore {
     if (!attempt(t)) return false;
     publishProbes(t);
     return true;
+  }
+  // ... at a time where the digital half has been already: it has changed what the analog one reads, or ended the run.
+  bool answered = false;
+  bool solveAnswered(double t) {
+    answered = true;
+    const bool ok = solve(t);
+    answered = false;
+    return ok;
   }
   // ... of which the digital half knows nothing yet: the step may turn out too long.
   bool attempt(double t, int depth = 0) {
@@ -299,7 +310,7 @@ struct Mixed : RunnerCore {
     // the same point again), as the reference runner does.
     if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
       int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
-      if (verdict == 1 && restart > 0.0) verdict = 2;  // no step to halve: the left limit stands
+      if (verdict == 1 && answered) verdict = 2;  // the digital half has been here: no way back before this time
       if (verdict == 1) return attempt(*prev + (t - *prev) / 2, depth + 1);
       if (verdict == 2) return attempt(t, depth + 1);
     }
@@ -328,7 +339,7 @@ struct Mixed : RunnerCore {
     if (!accInfo.finalStep && !result.initialFinish &&
         (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
       finalTime = *acc;
-      if (!solve(*acc)) return false;
+      if (!solveAnswered(*acc)) return false;
     }
     if (result.unknownRead) {
       out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module +
@@ -460,8 +471,11 @@ struct Mixed : RunnerCore {
   // at t, which looks back over the whole step.
   // of the step: short to the waveforms, long enough for the difference of two charges
   static constexpr double kRestart = 1e-6;
-  bool leftLimit(double t) {
-    if (restart > 0.0 || !prev || !device.holdsWaveforms()) return true;
+  double crossed = NAN;  // where leftLimit has found an event inside the step: that point comes first
+  // `crossings`: nobody has solved t with the old values, so what came to be in this step is known from here alone.
+  bool leftLimit(double t, bool crossings = false) {
+    crossed = NAN;
+    if (restart > 0.0 || !prev || !(device.holdsWaveforms() || (crossings && device.holdsCrossings()))) return true;
     PointInfo pi;
     pi.time = t - kRestart * (t - *prev);
     if (!(pi.time > *prev) || !(pi.time < t)) return true;
@@ -476,18 +490,35 @@ struct Mixed : RunnerCore {
     if (controlled()) formStep(pi);
     if (!solution(pi, r)) return false;
     if (controlled()) readSolution();
+    if (crossings) {
+      if (r.retryAt > *prev && r.retryAt < pi.time) return crossed = r.retryAt, true;
+      device.keepEvents();
+    }
     if (!device.acceptWaveforms()) return true;
     restart = t - pi.time;
     if (controlled()) control.accept(pi.time);
     return true;
   }
-  // The point of the tentative solution again: digital values have changed.
-  bool solveAgain() { return leftLimit(*acc) && solve(*acc); }
+  // The point of the tentative solution again: digital values have changed. What has happened at this time stays happened:
+  // the digital half has had the events of that solution, too. (Not in the operating point, which is still settling.)
+  bool solveAgain() {
+    if (prev) device.keepEvents();
+    return leftLimit(*acc) && solveAnswered(*acc);
+  }
   // accept(t) where the digital half has already gone to t and changed values there.
   bool acceptChanged(double t) {
-    if (acc && *acc != t && !walk(t, true)) return false;
-    if (acc && *acc != t && !finish()) return false;
-    return stopRun || (leftLimit(t) && solve(t));
+    for (;;) {  // (each round ends later than the one before)
+      if (acc && *acc != t && !walk(t, true)) return false;
+      if (acc && *acc == t && !stopRun) return solveAgain();
+      if (acc && !finish()) return false;
+      if (stopRun) return true;
+      if (!leftLimit(t, true)) return false;
+      if (!std::isfinite(crossed)) return solveAnswered(t);
+      early = true;
+      const bool ok = accept(crossed);
+      early = false;
+      if (!ok) return false;
+    }
   }
   // A2D events of the tentative solution: an analog counter above what the last final
   // solution had (and not delivered yet) is an event at the tick nearest the solution.

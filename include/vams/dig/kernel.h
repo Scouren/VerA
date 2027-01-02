@@ -1029,6 +1029,7 @@ struct Kernel : elab::ExprEval {
   void settleLeads(bool tell = true);
   void settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell = true);
   void runPendingInCells(uint32_t comp);
+  void takeCyclePlace(uint32_t first);
   void capturedWrite(uint32_t obj, uint32_t elem);
   uint64_t cycleAllowed(uint32_t comp, uint32_t fired);
   bool asks(uint32_t comp) const {

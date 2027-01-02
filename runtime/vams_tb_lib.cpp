@@ -442,6 +442,8 @@ class ContractDevice final : public LibraryDevice {
   bool commitWaveforms() override {
     return C_->state_ctl(inst_->p, VAMS_STATE_COMMIT_WAVEFORMS) == VAMS_STATE_COMMIT_WAVEFORMS;
   }
+  void keepEvents() override { C_->state_ctl(inst_->p, VAMS_STATE_KEEP_EVENTS); }
+  bool holdsCrossings() const override { return top_->num_op_sites != 0; }  // (which they are it does not say)
   void restart() override {
     if (ready_) C_->init_state(inst_->p);
   }

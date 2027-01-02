@@ -261,6 +261,7 @@ bool Kernel::mayEnter() {
   }
   for (uint32_t u : first)
     eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 0; });  // vals has it (Kernel::touch)
+  dumpWatch.made = false;                                            // (a dump looks for it elsewhere)
   return c.unranApart = true;
 }
 
@@ -275,6 +276,7 @@ void Kernel::firstRun(uint32_t unit) {
   for (uint32_t u = plan.queuedUnits; u < plan.units.size(); ++u)
     if (plan.units[u].id != kNone32 && plan.units[u].proc)
       eachDriven(u, [&](uint32_t o, uint32_t) { c.derived[o] = 2; });
+  dumpWatch.made = false;
   // What was found of the logic without them.
   c.recipes.clear();
   std::fill(c.recipeOf.begin(), c.recipeOf.end(), 0);
@@ -499,6 +501,25 @@ void Kernel::settleForReaders() {
   planRun.sweepQueued = queued;
 }
 
+// The groups of a component that has left have run on vals after all, and what they have written with `<=` stands at the end
+// of the queue, from `first` on. It gets the place of the cycle that it is instead of: ahead of what others have scheduled
+// behind that. (A clock of the design's own is among it, and who it wakes comes before who they wake.)
+void Kernel::takeCyclePlace(uint32_t first) {
+  EventQueue<Event>::List &later = sched.list(now, sim::Region::Nba), &due = sched.list(now);
+  const uint32_t n = later.size - first;
+  if (!n) return;
+  const auto isIt = [&](const Event& ev) {
+    return ev.kind == Event::Cycle && ev.b == cycle.waits;
+  };
+  if (Event* const at = std::find_if(later.items + later.head, later.items + first, isIt); at != later.items + first)
+    return void(std::rotate(at, later.items + first, later.items + later.size));
+  const uint32_t at = static_cast<uint32_t>(std::find_if(due.items + due.head, due.items + due.size, isIt) - due.items);
+  if (at == due.size) return;  // (it has no event, or is for a later time)
+  for (uint32_t i = first; i < first + n; ++i) due.push() = later.items[i];
+  std::rotate(due.items + at, due.items + due.size - n, due.items + due.size);
+  later.size = first;
+}
+
 // Component i goes back to vals, for `wait` runs of its groups and twice as long the next time.
 // Those that lead to watched variables go together: the order of their events is one. So do all of a design with delays.
 void Kernel::leaveCycles(uint32_t i) {
@@ -509,7 +530,11 @@ void Kernel::leaveCycles(uint32_t i) {
     if (!x.in || (j != i && !plan.delays.on && !(x.leads && cycle.comps[i].leads))) continue;
     x.in = false;  // first: a process that writes a variable of the component with `=` would make it leave again
     --cycle.active;
-    if (x.pending) runPendingInCells(j);
+    if (x.pending) {
+      const uint32_t first = sched.list(now, sim::Region::Nba).size;
+      runPendingInCells(j);
+      takeCyclePlace(first);
+    }
     x.pending = false;
     x.pause();
   }

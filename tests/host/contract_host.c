@@ -714,6 +714,41 @@ int main(int argc, char** argv) {
         }
       }
       free(ov), free(at);
+    } else if (strcmp(act, "again") == 0) {
+      /* an event at 1 ns that something outside answers: the time once more, with the input back at 0; then events of times
+       * that are taken back */
+      const struct {
+        double t, in;
+        int then[3];
+      } steps[] = {{0, 0, {VAMS_STATE_COMMIT, -1}},
+                   {1e-9, 1, {VAMS_STATE_KEEP_EVENTS, -1}},
+                   {1e-9, 0, {VAMS_STATE_COMMIT, -1}},
+                   {2e-9, 0, {VAMS_STATE_COMMIT, -1}},
+                   {3e-9, 1, {VAMS_STATE_KEEP_EVENTS, VAMS_STATE_REVERT, -1}},
+                   {2.5e-9, 0, {VAMS_STATE_COMMIT, -1}},
+                   {3e-9, 0, {VAMS_STATE_COMMIT, -1}},
+                   {4e-9, 1, {VAMS_STATE_COMMIT, -1}}};
+      double* ov = calloc(M->num_opvars + 1, 8);
+      double* at = calloc(N + 1, 8);
+      double accepted = 0.0;
+      C->init_state(inst);
+      for (size_t k = 0; k < sizeof steps / sizeof *steps; ++k) {
+        vams_sim_state sim;
+        memset(&sim, 0, sizeof sim);
+        sim.t = steps[k].t, sim.dt = k ? steps[k].t - accepted : 0.0, sim.kind = k ? VAMS_SIM_TRAN : VAMS_SIM_STATIC;
+        sim.initial_step = sim.analog_initial = k == 0, sim.iteration = 1;
+        at[0] = steps[k].in;
+        C->update_state(inst, at, sim);
+        printf("t=%.9g in=%g:", steps[k].t, steps[k].in);
+        for (const int* what = steps[k].then; *what >= 0; ++what) {
+          printf(" %u", C->state_ctl(inst, (uint32_t)*what));
+          if (*what == VAMS_STATE_COMMIT) accepted = steps[k].t;
+        }
+        C->op_vars(inst, ov);
+        for (uint32_t j = 0; j < M->num_opvars; ++j) printf("  %s = %.9g", M->opvars[j].name, ov[j]);
+        printf("\n");
+      }
+      free(ov), free(at);
     } else if (strcmp(act, "static") == 0) {
       C->init_state(inst);
       vams_sim_state sim;

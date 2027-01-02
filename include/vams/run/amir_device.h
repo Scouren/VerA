@@ -29,6 +29,8 @@ class AmirDevice final : public Device {
   void accept() override { machine_.accept(); }
   bool acceptWaveforms() override { return machine_.acceptWaveforms(); }
   bool holdsWaveforms() const override { return machine_.holdsWaveforms(); }
+  void keepEvents() override { machine_.keepEvents(); }
+  bool holdsCrossings() const override { return machine_.holdsCrossings(); }
   bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
   bool charges(std::span<double> q, std::span<double> slope) const override {
     return machine_.charges(sites_, q, slope);

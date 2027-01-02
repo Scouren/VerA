@@ -96,7 +96,7 @@ void Kernel::lookAtAll(bool all) {
 bool Kernel::lookAtState() {
   DumpWatch& w = dumpWatch;
   if (!cycle.hide || cycle.blind || cycle.netLater || !cycle.before.empty()) return w.good = false;
-  if (!std::exchange(w.made, true)) findDumpPlaces();
+  if (!std::exchange(w.made, true)) findDumpPlaces(), w.good = false;
   if (const uint32_t was = std::exchange(w.epoch, cycle.epoch); !w.good || was != cycle.epoch) compareState();
   if (!std::exchange(w.good, true)) return false;
   for (uint32_t i : w.outside) {
@@ -153,6 +153,7 @@ void Kernel::findDumpPlaces() {
   w.held.assign(dump.vars.size(), {});
   w.always.assign(w.look.size(), 0);
   w.apart = w.others;
+  w.outside.clear(), w.views.clear(), w.runs.clear(), w.parts = {};
   std::vector<DumpWatch::Part> parts;
   std::vector<uint8_t> seen(cycle.viewed.size(), 0);
   for (uint32_t i = 0; i < dump.vars.size(); ++i) {

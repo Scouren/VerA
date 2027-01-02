@@ -241,11 +241,16 @@ class Device {
   virtual void accept() = 0;
   // A discontinuity right after the time of the last evaluation, a solution: it is the left limit
   // (LRM 8.4.5). What integrates or remembers a waveform (ddt, idt, absdelay, transition, slew,
-  // laplace_*) takes its state from it; nothing else is committed (events, variables, files, text).
+  // laplace_*, last_crossing) takes its state from it; nothing else is committed (events, variables, files, text).
   // The time of the discontinuity is then evaluated with `dt` the short step from there, and accepted. False, and
   // nothing done: the device cannot. `holdsWaveforms`: it has something of the kind.
   virtual bool acceptWaveforms() { return false; }
   virtual bool holdsWaveforms() const { return false; }
+  // The last evaluation is a solution, and the same time is solved again, for the digital half has answered: the events
+  // (cross, above, timer, absdelta) that came to be in it stay events in every evaluation until `accept`.
+  // `holdsCrossings`: it has an event that the solution just before such a time may be the only one to see.
+  virtual void keepEvents() {}
+  virtual bool holdsCrossings() const { return false; }
   // For a runner that controls its steps (step_control.h): what the device integrates over time, the
   // same list for its life; the values and slopes the last evaluation gave them (readCharges); and the
   // values the next evaluations integrate from, in the place of the accepted ones. False with `why`:

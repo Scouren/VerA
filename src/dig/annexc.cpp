@@ -150,11 +150,8 @@ bool Kernel::annexTask(const Instr& in) {
     case Sys::Restart: restartFrom(in.node, stringArg(arg(0))); return true;
     case Sys::Save:
     case Sys::Incsave:
-      ++saves;
-      if (replay)
-        replaySave(in.node, stringArg(arg(0)), static_cast<Sys>(in.a) == Sys::Incsave);
-      else
-        saveState(in.node, stringArg(arg(0)), static_cast<Sys>(in.a) == Sys::Incsave);
+      // ($incsave may write what has changed since the last $save alone; it writes everything.)
+      saveState(in.node, stringArg(arg(0)));
       return true;
     case Sys::Input:
     case Sys::Key:

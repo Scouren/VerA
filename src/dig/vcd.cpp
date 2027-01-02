@@ -13,7 +13,7 @@ namespace vams::dig {
 
 bool DumpFile::open(const std::string& path) {
   close();
-  f_ = std::fopen(path.c_str(), "w");
+  f_ = std::fopen((path_ = path).c_str(), "w");
   size_ = used_ = 0;
   if (f_ && !buffer_) buffer_ = std::make_unique_for_overwrite<char[]>(kBuffer);
   stopped_ = timePending_ = inSection_ = anyTime_ = false;
@@ -25,6 +25,29 @@ void DumpFile::close() {
   write();
   std::fclose(f_);
   f_ = nullptr;
+}
+
+DumpFile::Saved DumpFile::save() {
+  flush();
+  return {.isOpen = f_ != nullptr,
+          .file = f_ ? sim::FileState::of(path_, false) : sim::FileState(),
+          .size = size_,
+          .limit = limit_,
+          .pendingTime = pendingTime_,
+          .lastTime = lastTime_,
+          .timePending = timePending_,
+          .stopped = stopped_,
+          .anyTime = anyTime_};
+}
+
+bool DumpFile::restore(const Saved& s) {
+  close();
+  path_ = s.file.path, size_ = s.size, used_ = 0, limit_ = s.limit, pendingTime_ = s.pendingTime,
+  lastTime_ = s.lastTime;
+  timePending_ = s.timePending, stopped_ = s.stopped, anyTime_ = s.anyTime, inSection_ = false;
+  if (!s.isOpen) return true;
+  if (!buffer_) buffer_ = std::make_unique_for_overwrite<char[]>(kBuffer);
+  return (f_ = std::fopen(path_.c_str(), "a")) != nullptr;
 }
 
 void DumpFile::write() {
@@ -58,6 +81,13 @@ void DumpFile::line(const std::string& s) {
 bool VcdWriter::open(const std::string& path) {
   lines_.clear(), kinds_.clear(), wide_.clear();
   return DumpFile::open(path);
+}
+
+bool VcdWriter::has(size_t vars) const {
+  return lines_.size() == vars && kinds_.size() == vars && std::ranges::all_of(lines_, [&](const simd::DumpLine& l) {
+           return l.width && l.tailSize && l.tailSize <= sizeof l.tail &&
+                  (l.width <= 64 || (l.a < wide_.size() && wide_[l.a].width() == l.width));
+         });
 }
 
 std::string VcdWriter::codeFor(uint32_t n) {

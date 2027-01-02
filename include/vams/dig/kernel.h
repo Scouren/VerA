@@ -1144,6 +1144,7 @@ struct Kernel : elab::ExprEval {
   Netlist netlist;
   FlatCode flat;
   void makeNetlist();
+  void tellTables();  // assignments, gates and drivers get what only the netlist knows
   void dissolveNetlist();
   uint32_t nodeOf(uint32_t element) const;
   void takePending(uint32_t element);
@@ -1359,29 +1360,20 @@ struct Kernel : elab::ExprEval {
   bool restartable = false;
   bool resetRun(int32_t stop, int32_t value, int32_t diagnostics, uint32_t scope);  // false: cannot
   void continueFrom(Kernel& old);  // the run after a reset: what outlives it
-  // $save, $incsave, $restart (save.cpp): a state is the way to it.
-  struct SavedState {
-    struct Part {
-      uint32_t upTo = 0;  // the number of the $save at which it ends
-      std::vector<std::string> plusargs;
-    };
-    std::vector<Part> history;
-    uint64_t design = 0, time = 0;
-    std::vector<std::pair<std::string, uint64_t>> inputs,
-        appended;                           // files: their contents, their sizes when they were opened
-    std::pair<std::string, uint64_t> base;  // of an $incsave: the file of the $save before, and its contents
-  };
-  uint32_t saves = 0;                           // the calls of $save and $incsave so far
-  std::vector<SavedState::Part> history;        // of a run that was restarted: until then
-  std::pair<std::string, uint64_t> lastSave;    // as SavedState::base
-  std::unique_ptr<SavedState> restart, replay;  // asked for by $restart; on the way to it
-  size_t replayPart = 0;
-  std::vector<std::string> ownPlusargs;  // while `plusargs` are those of `replay`
+  // $save, $incsave, $restart (save.cpp).
+  std::unique_ptr<std::string>
+      restart;  // the state that $restart has read: the host starts a run that goes on from there
+  uint32_t restartNode = 0;
+  uint32_t goesOn =
+      kNone32;             // the thread that called $save: in such a run it comes first, in the middle of its time step
+  bool annotated = false;  // $sdf_annotate has changed the tables: a state has them, too
+  uint64_t digest = 0;     // ... designDigest() before that
   uint64_t designDigest() const;
-  void saveState(uint32_t node, const std::string& name, bool incremental);
+  void saveState(uint32_t node, const std::string& name);
   void restartFrom(uint32_t node, const std::string& name);
-  void replaySave(uint32_t node, const std::string& name, bool incremental);
-  void endReplay();
+  void loadState();        // (start)
+  bool stateFits() const;  // every number in what has been read is a place that there is
+  void findPlaces();       // of the waiters, as registerWait does
   uint32_t interactiveScope =
       kNone32;  // $scope, vpi_control(vpiSetInteractiveScope); none: the first top-level module (C.10)
   uint32_t currentScope() const {

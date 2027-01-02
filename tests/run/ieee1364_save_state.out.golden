@@ -1,0 +1,482 @@
+0 notified
+0 pla 00
+0 fw 0001
+0 uq 0 x
+0 m   3 0
+2 uq x x
+4 pq 0 pr x
+7 wait 0
+7 b
+7 e2 1
+7 fw zzz1
+7 m  16 1
+9 cap 0 lag x
+10 uq 0 x
+10 pq 1 pr x
+10 notified
+11 pq 1 pr 0
+12 cap 0 lag 0
+14 wait 7
+14 b
+14 e1
+14 e2 2
+14 fw 0111
+14 m  81 1
+19 We0 St0 St0 Pu1
+19 303379748 -2147276288 17 9
+19 begin9
+19 a
+19 fw 1011
+21 job 3 7 0
+21 wait 7
+21 b
+21 e1
+21 e2 0
+21 fw z011
+21 pla 01
+21 pq 0 pr 0
+21 uq 0 0
+22 cap 1 lag 0
+23 uq x 0
+24 cap 1 lag 1
+26 1001 z011
+26 aa
+26 l e 1
+28 wait 14
+28 e2 1
+28 fw 1000
+28 pla 00
+29 climb 0 0
+30 climb 1 2
+30 pq 1 pr 0
+30 notified
+31 climb 2 6
+32 climb 3 12
+32 climbed 12 720
+35 wait 21
+35 e2 2
+35 fw z111
+35 uq x x
+35 l 0 4
+37 cap 0 lag 1
+38 Pu0 Pu0 St0 Pu1
+38 -1064739199 -509585725 33 12
+38 begin98
+40 cap 0 lag 0
+41 pq 0 pr 0
+42 job 4 14 0
+42 wait 21
+42 e1
+42 e2 0
+42 fw 0100
+42 pla 10
+43 m 105 0
+45 fw 0010
+45 fw 1101
+49 wait 28
+49 seven 2.38419
+49 e1
+49 e2 1
+49 fw zzz1
+49 pla 11
+50 joined
+50 cap 1 lag 0
+50 all 15
+50 pq 1 pr 0
+50 notified
+50 strobe 108
+50 m 108 0
+52 0101 zzz1
+52 cap 1 lag 1
+52 l b 6
+56 wait 35
+56 e2 2
+56 fw 1000
+56 pla 00
+57 St1 St1 Pu1 Pu1
+57 -2071669239 192585494 27 15
+57 begin987
+57 strobe 111
+57 m 111 0
+61 pq 0 pr 0
+61 l 9 8
+63 job 5 21 0
+63 wait 35
+63 e2 0
+63 fw zzz1
+64 strobe 114
+64 m 114 0
+65 cap 0 lag 1
+68 cap 0 lag 0
+70 wait 42
+70 e1
+70 fw 1110
+70 pq 1 pr 0
+70 notified
+71 strobe 117
+71 m 117 1
+76 We0 St0 St0 Pu1
+76 -1309649309 -878752105 48 8
+76 begin9876
+77 wait 49
+77 e1
+77 fw zzz1
+77 pla 01
+77 l 5 9
+78 cap 1 lag 0
+78 strobe 120
+78 m 120 0
+80 cap 1 lag 1
+81 pq 0 pr 0
+84 job 6 28 0
+84 wait 49
+84 fw 0100
+84 pla 00
+87 l 6 c
+90 pq 1 pr 0
+90 notified
+91 wait 56
+91 fw zzz1
+93 cap 0 lag 1
+95 Pu0 Pu0 St0 Pu1
+95 112818957 -446050614 20 14
+95 begin98765
+96 cap 0 lag 0
+98 wait 63
+98 e1
+98 fw 1010
+98 pla 10
+101 pq 0 pr 0
+105 job 7 35 0
+105 wait 63
+105 e1
+105 fw zzz1
+105 pla 11
+106 cap 1 lag 0
+108 cap 1 lag 1
+110 pq 1 pr 0
+110 notified
+112 fw 0000
+112 pla 00
+114 We0 We1 Pu1 Pu1
+114 1189058957 803148127 12 7
+114 begin987654
+119 fw zzz1
+121 pq 0 pr 0
+126 e1
+126 fw 0110
+130 pq 1 pr 0
+130 notified
+132 cap x lag 1
+133 We0 St0 St0 Pu1
+133 -1295874971 -404160305 2 8
+133 begin9876543
+133 e1
+133 fw zzz1
+134 cap x lag x
+140 fw 1100
+141 pq 0 pr 0
+147 r1 54.2101
+150 pq 1 pr 0
+150 notified
+152 Pu0 Pu0 St0 Pu1
+152 -1992863214 -39958789 46 9
+152 begin98765432
+154 r1 67.7626
+154 e1
+161 seven 84.7033
+161 r1 84.7033
+161 e1
+161 pq 0 pr 0
+168 r1 105.879
+170 pq 1 pr 0
+170 notified
+171 We0 St1 Pu1 Pu1
+171 15983361 1391351205 17 12
+175 r1 132.349
+181 pq 0 pr 0
+182 r1 165.436
+182 e1
+189 r1 206.795
+189 e1
+190 We0 St1 Pu1 Pu1
+190 114806029 927894894 16 7
+190 pq 1 pr 0
+190 notified
+196 r1 258.494
+201 pq 0 pr 0
+203 r1 323.117
+207 saved
+209 We0 St1 Pu1 Pu1
+209 992211318 1159993226 40 9
+210 r1 403.897
+210 e1
+210 pq 1 pr 0
+210 notified
+221 pq 0 pr 0
+228 We0 St1 Pu1 Pu1
+228 512609597 1801540566 38 4
+230 pq 1 pr 0
+230 notified
+241 pq 0 pr 0
+247 We0 St1 Pu1 Pu1
+250 pq 1 pr 0
+250 notified
+261 pq 0 pr 0
+266 We0 St1 Pu1 Pu1
+270 pq 1 pr 0
+270 notified
+281 pq 0 pr 0
+285 We0 St1 Pu1 Pu1
+290 pq 1 pr 0
+290 notified
+301 pq 0 pr 0
+304 We0 St1 Pu1 Pu1
+310 pq 1 pr 0
+310 notified
+321 pq 0 pr 0
+323 We0 St1 Pu1 Pu1
+330 pq 1 pr 0
+330 notified
+341 pq 0 pr 0
+342 We0 St1 Pu1 Pu1
+350 pq 1 pr 0
+350 notified
+361 We0 St1 Pu1 Pu1
+361 pq 0 pr 0
+370 pq 1 pr 0
+370 notified
+380 We0 St1 Pu1 Pu1
+381 pq 0 pr 0
+390 pq 1 pr 0
+390 notified
+399 We0 St1 Pu1 Pu1
+401 pq 0 pr 0
+207 saved
+209 We0 St1 Pu1 Pu1
+209 992211318 1159993226 40 9
+210 r1 403.897
+210 e1
+210 pq 1 pr 0
+210 notified
+221 pq 0 pr 0
+228 We0 St1 Pu1 Pu1
+228 512609597 1801540566 38 4
+230 pq 1 pr 0
+230 notified
+241 pq 0 pr 0
+247 We0 St1 Pu1 Pu1
+250 pq 1 pr 0
+250 notified
+261 pq 0 pr 0
+266 We0 St1 Pu1 Pu1
+270 pq 1 pr 0
+270 notified
+281 pq 0 pr 0
+285 We0 St1 Pu1 Pu1
+290 pq 1 pr 0
+290 notified
+301 pq 0 pr 0
+304 We0 St1 Pu1 Pu1
+310 pq 1 pr 0
+310 notified
+321 pq 0 pr 0
+323 We0 St1 Pu1 Pu1
+330 pq 1 pr 0
+330 notified
+341 pq 0 pr 0
+342 We0 St1 Pu1 Pu1
+350 pq 1 pr 0
+350 notified
+361 We0 St1 Pu1 Pu1
+361 pq 0 pr 0
+370 pq 1 pr 0
+370 notified
+380 We0 St1 Pu1 Pu1
+381 pq 0 pr 0
+390 pq 1 pr 0
+390 notified
+399 We0 St1 Pu1 Pu1
+401 pq 0 pr 0
+--- diagnostics ---
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 10
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 30
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 50
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 70
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 90
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 110
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 130
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 150
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 170
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 190
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 210
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 230
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 250
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 270
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 290
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 310
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 330
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 350
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 370
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 390
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 210
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 230
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 250
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 270
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 290
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 310
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 330
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 350
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 370
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in top.u2 at time 390
+  --> tests/run/ieee1364_save_state.v:17:41
+   |
+17 |   specify $setup(d, posedge c, 3, bad); $hold(posedge c, d, 2, bad); $width(posedge c, 4, 0, bad); $period(posedge c, 6, bad); (c => q) = (2, 1); endspecify
+   |                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tests/run/ieee1364_save_state.v`: 30 warnings

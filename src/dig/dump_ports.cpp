@@ -105,7 +105,9 @@ void Kernel::dumpPortsTask(const Instr& in) {
 
 void Kernel::dumpPortsStart(DumpPorts& d) {
   d.started = true;
-  if (!d.w->open(fio.resolve(d.file, false))) {
+  const std::string path = fio.resolve(d.file, false);
+  fio.wrote(path, true);
+  if (!d.w->open(path)) {
     runTimeWarning(0, "cannot open the extended VCD file `" + d.file + "`");
     return;
   }

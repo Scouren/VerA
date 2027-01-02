@@ -610,10 +610,14 @@ void Kernel::findPlace(uint32_t expr, WaitPlace& p) {
     p.width = netlist.exact && operandOf(*this, expr, p.bits) ? static_cast<uint8_t>(e.width) : 0;
 }
 
-// The tables that the netlist was made from are about to change (SDF annotation): they get what only it knows. It is
-// to be made again before anything runs.
+// The tables that the netlist was made from are about to change (SDF annotation). It is to be made again before anything
+// runs.
 void Kernel::dissolveNetlist() {
   if (!netlist.made) return;
+  tellTables();
+  flat = {};
+}
+void Kernel::tellTables() {
   for (uint32_t d = 0; d < drivers.size(); ++d)
     if (netlist.outputOf(d).mode != Output::General) drivers[d].value = driven(d);
   for (uint32_t i = 0; i < netlist.elements.size(); ++i) {
@@ -634,7 +638,6 @@ void Kernel::dissolveNetlist() {
       a.hasLast = p.any, a.generation = p.generation;
     }
   }
-  flat = {};
 }
 
 }  // namespace vams::dig

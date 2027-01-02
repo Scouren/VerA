@@ -86,6 +86,23 @@ class EventQueue {
     std::ranges::sort(r);
     return r;
   }
+  // Every list with events that are still to run: fn(time, region, list).
+  template <class Fn>
+  void forEachList(Fn&& fn) const {
+    forEachSlot([&](uint64_t t, const Slot& s) {
+      for (size_t r = 0; r < s.region.size(); ++r)
+        if (!s.region[r].done()) fn(t, static_cast<sim::Region>(r), s.region[r]);
+    });
+  }
+  // Of an empty queue: the time begins at `t`.
+  void startAt(uint64_t t) { now_ = t; }
+  // Something runs in the time slot of now before the events there; that slot is run to its end by `run`.
+  template <class Fn>
+  void before(Fn&& fn) {
+    begin(now_, *slotFor(now_));
+    fn();
+    running_ = nullptr;
+  }
   // Every event still to run, with its time (the times in no particular order).
   template <class Fn>
   void forEachPending(Fn&& fn) const {

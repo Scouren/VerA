@@ -539,6 +539,8 @@ bool Planner::runsThrough(const Code& c) {
         break;
       case SOp::SysTask:
         if (in.a & kUserSys) return false;
+        // (A run is saved in the middle of a thread. A process of the plan has no place of its own to go on at.)
+        if (static_cast<Sys>(in.a) == Sys::Save || static_cast<Sys>(in.a) == Sys::Incsave) return false;
         break;
       default: return false;
     }

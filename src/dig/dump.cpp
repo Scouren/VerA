@@ -176,7 +176,9 @@ std::vector<uint32_t> Kernel::dumpSame() const {
 // selected child scopes.
 void Kernel::dumpStart() {
   dump.started = true;
-  if (!vcd.open(fio.resolve(dump.file, false))) {
+  const std::string path = fio.resolve(dump.file, false);
+  fio.wrote(path, true);
+  if (!vcd.open(path)) {
     runTimeWarning(0, "cannot open the dump file `" + dump.file + "`");
     return;
   }

@@ -16,11 +16,19 @@ class QueueSet {
   Status remove(int32_t id, int32_t& job, int32_t& inform, double now);
   Status full(int32_t id, bool& isFull) const;
   Status exam(int32_t id, int32_t code, double now, double& value) const;
+  template <class Fn>
+  void state(Fn&& f) {  // for a run that is saved
+    f(queues_);
+  }
 
  private:
   struct Entry {
     int32_t job, inform;
     double arrived;
+    template <class Fn>
+    void state(Fn&& f) {
+      f(job, inform, arrived);
+    }
   };
   struct Queue {
     bool lifo = false;
@@ -29,6 +37,10 @@ class QueueSet {
     int32_t peak = 0;
     uint64_t arrivals = 0, departures = 0;
     double firstArrival = 0, lastArrival = 0, totalWait = 0, shortestWait = -1;
+    template <class Fn>
+    void state(Fn&& f) {
+      f(lifo, maxLength, entries, peak, arrivals, departures, firstArrival, lastArrival, totalWait, shortestWait);
+    }
   };
   std::map<int32_t, Queue> queues_;
 };

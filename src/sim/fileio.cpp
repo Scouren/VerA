@@ -9,6 +9,9 @@
 #include <filesystem>
 #include <utility>
 
+#include <fcntl.h>
+#include <unistd.h>
+
 namespace vams::sim {
 
 std::string FileTable::resolve(const std::string& name, bool forRead) const {
@@ -19,24 +22,13 @@ std::string FileTable::resolve(const std::string& name, bool forRead) const {
     else
       path = sourceDir + "/" + name;
   }
-  if (forRead && !name.empty() && std::ranges::find(inputs, path) == inputs.end()) inputs.push_back(path);
   return path;
 }
 
 bool FileTable::opened(File& f) {
   if (std::exchange(f.pending, false)) {
     const std::string path = resolve(f.name, f.type[0] == 'r');
-    if (f.type[0] != 'r' || f.type.contains('+')) outputs.push_back(path);
-    if (f.type[0] == 'a') {
-      std::error_code none;
-      uint64_t size = std::filesystem::file_size(path, none);
-      if (none) size = 0;
-      if (!cutTo.empty()) {
-        if (cutTo.front().second < size) std::filesystem::resize_file(path, size = cutTo.front().second, none);
-        cutTo.erase(cutTo.begin());
-      }
-      appended.emplace_back(path, size);
-    }
+    if (f.type[0] != 'r' || f.type.contains('+')) wrote(path, f.type[0] == 'w');
     f.f = std::fopen(path.c_str(), f.type.c_str());
   }
   return f.f != nullptr;
@@ -190,7 +182,7 @@ bool FileTable::startLog(const std::string* name) {
     log_ = nullptr;
     logName = *name;
   }
-  if (!log_) log_ = std::fopen(resolve(logName, false).c_str(), "w");
+  if (const std::string path = resolve(logName, false); !log_) wrote(path, true), log_ = std::fopen(path.c_str(), "w");
   logging = log_ != nullptr;
   return logging;
 }
@@ -205,21 +197,13 @@ void FileTable::takeLog(FileTable& other) {
   logging = std::exchange(other.logging, false);
 }
 
-void FileTable::takeRun(FileTable& other) {
-  takeLog(other);
-  quiet = other.quiet, usedStdin_ = other.usedStdin_;
-  inputs = std::move(other.inputs), outputs = std::move(other.outputs);
-  appended = std::move(other.appended), cutTo = std::move(other.cutTo);
-}
-
 void FileTable::write(uint32_t fd, std::string_view text) {
   if (fd & kFdBit) {
     uint32_t n = fd & ~kFdBit;
     if (n == 1) {
-      if (toStdout && !quiet) toStdout(text);
+      if (toStdout) toStdout(text);
       toLog(text);
     } else if (n == 2) {
-      if (quiet) return;
       flushTranscript();
       std::fwrite(text.data(), 1, text.size(), stderr);
     } else if (File* f = find(fd)) {
@@ -227,7 +211,7 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     }
     return;
   }
-  if ((fd & 1u) && toStdout && !quiet) toStdout(text);
+  if ((fd & 1u) && toStdout) toStdout(text);
   if (fd & 1u) toLog(text);
   if (vpiChannels && (fd & 2u)) flushTranscript(), std::fwrite(text.data(), 1, text.size(), stderr);
   if (vpiChannels && (fd & 4u) && !(logging && (fd & 1u))) {
@@ -248,6 +232,7 @@ void FileTable::flush(uint32_t fd) {
 int FileTable::getc(uint32_t fd) {
   File* f = input(fd);
   if (!f) return kEof;
+  f->pushed = kEof;
   int c = std::fgetc(f->f);
   f->lastError = c == EOF && std::ferror(f->f) ? errno : 0;
   return c == EOF ? kEof : c;
@@ -256,7 +241,7 @@ int FileTable::getc(uint32_t fd) {
 int FileTable::ungetc(int c, uint32_t fd) {
   File* f = input(fd);
   if (!f) return kEof;
-  int r = std::ungetc(c, f->f);
+  int r = f->pushed = std::ungetc(c, f->f);
   return r == EOF ? kEof : r;
 }
 
@@ -264,6 +249,7 @@ std::string FileTable::gets(uint32_t fd, size_t max) {
   File* f = input(fd);
   std::string s;
   if (!f) return s;
+  f->pushed = kEof;
   while (s.size() < max) {
     int c = std::fgetc(f->f);
     if (c == EOF) break;
@@ -283,6 +269,7 @@ int64_t FileTable::tell(uint32_t fd) {
 int FileTable::seek(uint32_t fd, int64_t offset, int whence) {
   File* f = input(fd);
   if (!f || whence < 0 || whence > 2) return -1;
+  f->pushed = kEof;
   int r = std::fseek(f->f, static_cast<long>(offset), whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END);
   f->lastError = r ? errno : 0;
   return r ? -1 : 0;
@@ -304,7 +291,133 @@ int FileTable::error(uint32_t fd, std::string& message) {
 size_t FileTable::read(uint32_t fd, uint8_t* dst, size_t n) {
   File* f = input(fd);
   if (!f) return 0;
+  f->pushed = kEof;
   return std::fread(dst, 1, n, f->f);
+}
+
+// ---- a run that is saved ------------------------------------------------------------------------------
+namespace {
+constexpr uint64_t kTail = 4096;  // ponytail: a file that was changed further up is taken for the same one
+uint64_t tailOf(const std::string& path, uint64_t size) {
+  char bytes[kTail];
+  const uint64_t n = std::min(size, kTail);
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  const bool all = f && !std::fseek(f, static_cast<long>(size - n), SEEK_SET) && std::fread(bytes, 1, n, f) == n;
+  if (f) std::fclose(f);
+  uint64_t h = 0xcbf29ce484222325;  // FNV-1a
+  for (uint64_t i = 0; i < n; ++i) h = (h ^ static_cast<unsigned char>(bytes[i])) * 0x100000001b3;
+  return all ? h | 1 : 0;
+}
+}  // namespace
+
+FileState FileState::of(const std::string& path, bool written) {
+  std::error_code none;
+  FileState s{.path = path, .regular = std::filesystem::is_regular_file(path, none), .text = {}};
+  if (s.regular) s.size = std::filesystem::file_size(path, none), s.tail = tailOf(path, s.size);
+  if (!written || !s.regular || s.size > kKept) return s;
+  s.text.resize(s.size);
+  std::FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f || std::fread(s.text.data(), 1, s.size, f) != s.size) s.text.clear();
+  if (f) std::fclose(f);
+  return s;
+}
+bool FileState::stands() const {
+  std::error_code none;
+  return !regular || (std::filesystem::is_regular_file(path, none) && std::filesystem::file_size(path, none) >= size &&
+                      tailOf(path, size) == tail);
+}
+
+FileTable::Saved FileTable::save() {
+  sync();
+  Saved s{.nextFd = nextFd_, .logName = logName, .logOpen = log_ != nullptr, .logging = logging};
+  if (log_) std::fflush(log_), s.log = FileState::of(resolve(logName, false), false);
+  for (const auto& [path, emptied] : written_) s.written.push_back(FileState::of(path, true));
+  for (File& f : files_) {
+    if (!f.f) continue;  // (reserve is for the analog half of a mixed design, which is not saved)
+    Saved::Open& o = s.files.emplace_back(
+        Saved::Open{.id = f.id, .name = f.name, .type = f.type, .isMcd = f.isMcd, .lastError = f.lastError});
+    o.file = FileState::of(resolve(f.name, f.type[0] == 'r'), false);
+    o.at = std::ftell(f.f), o.atEnd = std::feof(f.f) != 0, o.pushed = f.pushed;
+  }
+  return s;
+}
+
+std::string FileTable::restore(const Saved& s, const std::vector<FileState>& dumps) {
+  namespace fs = std::filesystem;
+  const auto writes = [](const Saved::Open& o) {
+    return !isType(o.type) || o.type[0] != 'r' || o.type.contains('+');
+  };
+  const auto other = [](const std::string& path) {
+    return "`" + path + "` is not what it was when the run was saved";
+  };
+  std::map<std::string, const FileState*>
+      again;  // what is written on, and what this run has emptied before it came here
+  for (const FileState& f : dumps) again[f.path] = &f;
+  if (s.logOpen) again[s.log.path] = &s.log;
+  for (const Saved::Open& o : s.files)
+    if (writes(o)) again[o.file.path] = &o.file;
+  for (const FileState& f : s.written)
+    if (const auto mine = written_.find(f.path); again.contains(f.path) || (mine != written_.end() && mine->second))
+      again[f.path] = &f;
+
+  // First all of them are looked at, then something is done.
+  for (const Saved::Open& o : s.files)
+    if (!writes(o) && !again.contains(o.file.path) && !o.file.stands()) return other(o.file.path);
+  std::vector<const FileState*> make, cut, fill;
+  for (const auto& [path, f] : again) {
+    const auto mine = written_.find(path);
+    const bool opened = mine != written_.end(), emptied = opened && mine->second;
+    std::error_code none;
+    const bool there = fs::exists(fs::symlink_status(path, none)), whole = f->text.size() == f->size;
+    if (there && ::access(path.c_str(), W_OK)) return other(path);
+    if (!f->regular) {  // a device: this run has to have found the way there itself
+      if (!opened) return other(path);
+    } else if (!there && !f->size) {
+      make.push_back(f);
+    } else if (there && (emptied || f->size) && f->stands()) {
+      cut.push_back(f);
+    } else if (emptied && whole) {
+      fill.push_back(f);
+    } else if (!f->size && !(opened && fs::file_size(path, none) == 0)) {
+      return "`" + path + "` is there already, and the run had written nothing to it";
+    } else if (f->size) {
+      return other(path);
+    }
+  }
+  for (size_t i = 0; i < make.size(); ++i) {
+    const int fd = ::open(make[i]->path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd >= 0 && !::close(fd)) continue;
+    while (i-- > 0) std::remove(make[i]->path.c_str());
+    return "cannot write `" + make[i + 1]->path + "`";
+  }
+  for (const FileState* f : cut) {
+    std::error_code failed;
+    fs::resize_file(f->path, f->size, failed);
+    if (failed) return other(f->path);
+  }
+  for (const FileState* f : fill) {
+    std::FILE* to = std::fopen(f->path.c_str(), "wb");
+    const bool all = to && std::fwrite(f->text.data(), 1, f->size, to) == f->size;
+    if (!to || std::fclose(to) || !all) return "cannot write `" + f->path + "`";
+  }
+
+  closeAll();
+  for (const auto& [path, f] : again) wrote(path, false);
+  nextFd_ = s.nextFd, logging = s.logOpen && s.logging;
+  if (s.logOpen) logName = s.logName;
+  if (s.logOpen && !(log_ = std::fopen(s.log.path.c_str(), "a"))) return other(s.log.path);
+  for (const Saved::Open& o : s.files) {
+    File f{.id = o.id, .name = o.name, .type = o.type, .isMcd = o.isMcd, .lastError = o.lastError};
+    const int how = o.type.contains('+') ? O_RDWR : writes(o) ? O_WRONLY : O_RDONLY;
+    const int fd = ::open(o.file.path.c_str(), how | O_CLOEXEC | (o.type[0] == 'a' ? O_APPEND : 0));
+    f.f = fd < 0 ? nullptr : ::fdopen(fd, o.type.c_str());  // (that does not empty it)
+    if (!f.f) return other(o.file.path);
+    if (o.at >= 0) std::fseek(f.f, static_cast<long>(o.at + (o.pushed != kEof)), SEEK_SET);
+    if (o.atEnd) std::fgetc(f.f);
+    if (o.pushed != kEof) f.pushed = std::ungetc(o.pushed, f.f);
+    files_.push_back(std::move(f));
+  }
+  return "";
 }
 
 }  // namespace vams::sim

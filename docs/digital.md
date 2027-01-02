@@ -89,6 +89,28 @@ with `<=` and is read by something that keeps a value runs by events (`Planner::
 The plan is off for a whole design with a VPI application, driver access of Verilog-AMS, SDF annotation or `$dumpports`. While a `force`
 or a procedural `assign` holds something, the component kernels below are not entered. `VERA_DIG_STATS=3` says so.
 
+### A saved run
+
+`$save` (Annex C.8, `src/dig/save.cpp`) writes what the run has made of the tables of its design, and `$restart` begins a run that makes those tables
+anew, as at time 0, and goes on from there. So a state holds for one design, by a hash of what its statements and its plan say, and for one
+version of the format; whether `--run` or a program wrote it makes no difference.
+
+* **It is in the form of the event queue**, which all ways of running understand. The components leave their kernels first, as they do for a `force`, and
+  the assignments, gates and drivers get what only the netlist has (`Kernel::tellTables`). What follows from the design and the rest (netlists, recipes, kernels) is made
+  again. An event names elements by number, and these are the same in every run of a design.
+* **The thread that calls `$save` goes on first**, in the middle of its time step, and nothing settles before it, as nothing did in the run that was
+  saved. A process with a `$save` is therefore a thread, never a part of the plan, whose place in a group would be on the stack. In a function there is
+  nothing to go on at: it saves nothing, with a warning.
+* **Files** (`FileTable::restore`, for the log and the dumps too). A state says paths and contents, and it may be old or somebody else's, so what this run has done
+  itself decides. A file that it has opened with `"w"` before it came to its `$restart` is empty already, and gets back what it held; the state has the contents of every written file up to 16
+  MB. Any other that is written on must begin as it did then, by its length and its last 4 KB, and is shortened to that; one that was empty then must be missing. A closed one that this
+  run has not emptied is not looked at. A dump that has not begun may empty a file whose name the design itself says, or one that is missing. All are looked at before one is changed. Somebody who knows how a file begins can still make a state that shortens it: a state is to be trusted
+  as a design is, which can write any file, too.
+* **Who adds something that a run keeps** has to put it there. The structures are taken apart member by member, so that one more does not compile, and the size of the
+  kernel is asserted.
+
+Every length is checked when it is read, the whole by its hash, and every number that is a place before anything runs (`Kernel::stateFits`).
+
 ## Programs (`src/backend/digital_*`, `runtime/vams_dig*`)
 
 `buildDigitalExecutable` elaborates as `--run` does and writes the kernel's own tables, the design and the names into the program (the
@@ -205,7 +227,9 @@ go. In pieces, the state they share would have to be handed on and the order of 
 `exprs`, `clocks` and `races` the judge is `tools/verilog_model.py`, which knows only the standard and accepts any order that 11.4.2 allows; for
 the others the event queue alone judges the schedule, and `--run` the program. `moments` puts all that ordinary Verilog has side by side and lets no
 process read what may change when it wakes, so that the standard leaves one result (`tools/digital_moments.py`). `delays` writes netlists of cells with
-specify blocks beside RTL with `#d`, looked at before and behind every arrival (`tools/digital_delays.py`). A reading of 11.4.1 where both are right and may differ: a
+specify blocks beside RTL with `#d`, looked at before and behind every arrival (`tools/digital_delays.py`). With `--save` the design of any kind is
+saved somewhere on its way, by `--run`, the queue and the program, and each goes on from the files of the others; the kind `saves` has open files, monitors,
+forces, charge, switches, paths, queues and the like (`tools/digital_saves.py`). A reading of 11.4.1 where both are right and may differ: a
 declaration's first value and an `always` that begins at time 0.
 
 ## Speed

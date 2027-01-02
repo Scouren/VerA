@@ -10,11 +10,24 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace vams::sim {
+
+// A file as it was when a run was saved (IEEE 1364-2005 Annex C.8): so long, and a number for what is before its end. Of a
+// file that the run has written the contents, too, if they are not large (FileTable::restore).
+struct FileState {
+  static constexpr uint64_t kKept = uint64_t(16) << 20;
+  std::string path;
+  uint64_t size = 0, tail = 0;
+  bool regular = false;  // (of a pipe or a device there is nothing to say)
+  std::string text;      // all of it, or nothing
+  static FileState of(const std::string& path, bool written);
+  bool stands() const;  // the file still begins so
+};
 
 // (Virtual: what the analog half of a mixed design calls, through a pointer: its run-time library,
 // which may be in a library of its own, does not need this one.)
@@ -66,14 +79,36 @@ class FileTable {
   size_t read(uint32_t fd, uint8_t* dst, size_t n);
   virtual std::string resolve(const std::string& name, bool forRead) const;
 
-  // For a run that is saved and comes to the same state again (IEEE 1364-2005 Annex C.8): what it read and wrote.
-  bool quiet = false;                       // nothing goes to the standard output or the standard error
-  mutable std::vector<std::string> inputs;  // the paths that were asked for to read
-  std::vector<std::string> outputs;         // ... and opened to write
-  std::vector<std::pair<std::string, uint64_t>> appended,
-      cutTo;  // opened to append to, with the size before; to be that again
-  bool readsStdin() const { return usedStdin_; }
-  void takeRun(FileTable& other);  // takeLog, and these
+  // The open files of a run that is saved, and the log.
+  struct Saved {
+    struct Open {
+      uint32_t id = 0;
+      std::string name, type;
+      bool isMcd = false;
+      int lastError = 0;
+      FileState file;
+      int64_t at = 0;  // where it was read, or written
+      bool atEnd = false;
+      int pushed = kEof;  // a character that was given back ($ungetc)
+    };
+    std::vector<Open> files;
+    std::vector<FileState> written;  // every file that it has opened to write, closed or not, and its dumps
+    uint32_t nextFd = 3;
+    std::string logName;
+    bool logOpen = false, logging = false;
+    FileState log;
+  };
+  Saved save();
+  // The files as they were then, those of `dumps` too; else why not, and no file has been changed. A state says paths and
+  // contents, and it may be old, or somebody else's. So what decides is what this run has done itself:
+  //   * a file that it has opened with "w", and so emptied, gets its contents back;
+  //   * any other that is written on must begin as it did then, and is shortened to that; one that was empty must be
+  //     missing, and is made;
+  //   * one that the saved run had closed, and this one has not emptied, is not looked at.
+  std::string restore(const Saved& saved, const std::vector<FileState>& dumps);
+  void wrote(const std::string& path, bool emptied) { written_[path] |= emptied; }  // somebody has opened it to write
+  bool hasWritten(const std::string& path) const { return written_.contains(path); }
+  void takeWritten(FileTable& other) { written_ = std::move(other.written_); }  // the run that ends had opened them
 
   // The VPI view of the mcds (IEEE 1364-2005 27.22-27.26, Verilog-AMS 12.24): with
   // `vpiChannels` set, mcd 2 is the standard error and mcd 4 the log file, and $fopen
@@ -97,17 +132,16 @@ class FileTable {
     bool isMcd = false;
     bool pending = false;  // reserved: opens when it is used
     int lastError = 0;
+    int pushed = kEof;  // given back, and not read again yet
   };
   bool opened(File& f);  // opens it if it is reserved
   File* find(uint32_t fd);
   const File* find(uint32_t fd) const;                                    // open, or reserved
-  File* input(uint32_t fd) {
-    return fd == kFdBit ? (usedStdin_ = true, &stdin_) : find(fd);
-  }  // to read and to position
+  File* input(uint32_t fd) { return fd == kFdBit ? &stdin_ : find(fd); }  // to read and to position
   std::vector<File> files_;
   File stdin_{kFdBit, stdin, "stdin"};  // pre-opened (17.2.1); $fclose leaves it open
   uint32_t nextFd_ = 3;
-  bool usedStdin_ = false;
+  std::map<std::string, bool> written_;  // the paths that this run has opened to write: whether that emptied them
   std::FILE* log_ = nullptr;
 };
 

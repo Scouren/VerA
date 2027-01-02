@@ -128,6 +128,7 @@ std::string Kernel::normalCondition(const std::string& text) {
 }
 
 void Kernel::sdfAnnotate(const Instr& in) {
+  if (!std::exchange(annotated, true)) digest = designDigest();
   dissolveNetlist();  // it goes by delays and paths
   annotate(in);
   makeNetlist();

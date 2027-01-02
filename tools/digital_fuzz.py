@@ -31,6 +31,7 @@ and end anywhere, dumps compared too (tools/digital_constructs.py).
 --kind delays: `assign #d`, module paths and timing checks, under benches that look at any time (tools/digital_delays.py).
 --kind events: netlists that the event queue runs, printed in the order in which they wake who waits (tools/digital_events.py).
 --kind instances: instances that differ in one constant of a kind (tools/digital_instances.py).
+--kind saves: one of each thing that a run keeps beside its variables (tools/digital_saves.py), for --save.
 --kind meshes: instances that are wired to their neighbours (tools/digital_meshes.py).
 
 VERA_DIG_FLOW (when compiling) says which kernels are tried: 0 lanes alone, 2 none of them (every component
@@ -48,13 +49,16 @@ formats every task that prints, with random formats and values (tools/digital_fo
 
 --vpi runs the designs with a VPI application (tests/vpi/inputs/observe.c) that hashes every object now and then
 and is told of value changes and statements: a program compiled for applications against --run.
+--save puts a $save somewhere into the run of every design: between two events, at a clock edge, in a fork, in an automatic
+task. `--run`, the event queue alone and the program each save and go on; then `--run` and the program start again from
+the state of each, and what they print and dump from there on must be what the uninterrupted run did.
 Exit status 1 and the seeds when a design differs.
 
 To compare two versions, build each whole from its commit (`nix build "git+file://$PWD?rev=HASH" --out-link DIR`). A `vera`
 binary that was copied out of a build directory links its programs with the run-time library that is there now, so both sides
 would run the new kernel (src/backend/link.cpp; VERA_RUNTIME_DIR says another directory).
 """
-import argparse, concurrent.futures, os, random, subprocess, sys, tempfile, time
+import argparse, concurrent.futures, os, random, re, shutil, subprocess, sys, tempfile, time
 
 
 class Gen:
@@ -342,7 +346,7 @@ def run_in(cwd, seconds, cmd, env):
 
 def one(job):
     try:
-        return (modelled if job[4:] and job[4] in MODELLED and not APPLICATION else compare)(job)
+        return (modelled if job[4:] and job[4] in MODELLED and not APPLICATION and not SAVE else compare)(job)
     except NoResult as r:
         return job[0], *r.args
 
@@ -370,6 +374,118 @@ def watched(dump, shared):
     return "".join(x for x, y in zip(lines, lines[1:] + [""]) if not (x[0] == "#" and y[:1] in ("#", "")))
 
 
+SAVE = False   # --save
+
+
+def saving(seed, src, ticks, again="again"):
+    """The design with a module beside it that saves its state, about when `ticks` have passed."""
+    r = random.Random(seed * 7 + 1)
+    scale = re.search(r"`timescale\s+(\d+)\s*(\w+)\s*/\s*(\d+)\s*(\w+)", src)
+    power = {"s": 0, "ms": -3, "us": -6, "ns": -9, "ps": -12, "fs": -15}
+    unit = int(scale[1]) * 10.0 ** power[scale[2]] if scale else 1.0
+    steps = int(scale[3]) * 10.0 ** power[scale[4]] if scale else 1.0
+    at = f"{r.randrange(ticks + 1) * steps / unit:.6f}".rstrip("0").rstrip(".") or "0"
+    save = '$save("d.sav"); $display("SAVED");'
+    clock = re.search(r"module top;(?:(?!endmodule).)*?\breg (?:\[[^]]*\] )?clk\b", src, re.S)
+    how = r.choice(["plain", "late", "fork", "task"] + ["edge", "edge"] * bool(clock))
+    body = {
+        "plain": f"#{at} {save} #3 $display(\"behind it\");",
+        "late": f"x = 5; #{at} x <= #7 x + 1; #0 {save} $display(\"x %0d\", x); #9 $display(\"x %0d\", x);",
+        "fork": f"x = 1; #{at} fork #3 $display(\"one %0d\", x); begin {save} x = x + 1; end @(x) $display(\"two %0d\", x); join $display(\"all\");",
+        "task": f"#{at} wait_(4);",
+        "edge": f"x = 0;"}[how]
+    beside = (f"  always @({r.choice(['posedge', 'negedge'])} top.clk) if ($realtime >= {at} && x === 0) begin x = 1; {save} end\n"
+              if how == "edge" else "")
+    return src + f"""
+module saves_;
+  integer x;
+  task automatic wait_(input integer n); integer k; begin
+    k = 3 * n;
+    repeat (2) begin if (k == 3 * n) begin {save} end #2 k = k + n; end
+    $display("k %0d", k);
+  end endtask
+  initial if ($test$plusargs("{again}")) $restart("d.sav"); else begin {body} end
+{beside}endmodule
+"""
+
+
+def restarted(seed, src, vera, keep, programs, job_kind):
+    """One design with a $save, and what the runs do that go on from the state."""
+    with tempfile.TemporaryDirectory() as t:
+        path = lambda name: os.path.join(t, name)
+        written = lambda: [f for f in sorted(os.listdir(t)) if f.endswith((".vcd", ".evcd", ".txt"))]
+        def run(cmd, **env):
+            status, out, err = run_in(t, 120, cmd, env)
+            files = {f: re.sub(rb"^\$date.*", b"", open(path(f), "rb").read(), count=1) for f in written()}
+            return status, out, files, err
+        # How long it runs, by a dump.
+        open(path("d.v"), "w").write(src if "$dumpvars" in src else src + '\nmodule ends_; initial begin $dumpfile("d.vcd"); $dumpvars(1); end endmodule\n')
+        a = run([vera, "-w", "--run", "d.v"])
+        times = re.findall(rb"^#(\d+)", a[2].get("d.vcd", b""), re.M)
+        if a[0] == 1 or not times:
+            return seed, "refused" if a[0] == 1 else "none", a[3][:200] or "nothing is dumped"
+        text = saving(seed, src, int(times[-1]))
+        open(path("d.v"), "w").write(text)
+        hosts = {"--run": ([vera, "-w", "--verify-each", "--run", "d.v"], {}), "event queue": ([vera, "-w", "--run", "d.v"], {"VERA_DIG_PLAN": "0"})}
+        if programs:
+            c = run([vera, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"])
+            if c[0]:
+                return seed, "build", c[3][-800:]
+            hosts["program"] = (["./d"], {})
+        whole = {}
+        for name, (cmd, env) in hosts.items():
+            for old in written():
+                os.remove(path(old))
+            whole[name] = run(cmd, **env)
+            if "SAVED" not in whole[name][1]:
+                return seed, "none", "it ended before"
+            if "made no progress" in whole[name][3]:
+                return seed, "none", "a loop without time: how many statements it gets begins anew with a run"
+            os.mkdir(path("of " + name))
+            for file in written() + ["d.sav"]:
+                shutil.copy(path(file), path("of " + name))
+        # To save is not to change anything. (The lines of a time step in any order: a process with a $save is a thread.)
+        if "// race" not in src and job_kind != "benches":
+            open(path("d.v"), "w").write(text.replace('$save("d.sav");', ";"))
+            for old in written():
+                os.remove(path(old))
+            without = run(hosts["--run"][0])
+            open(path("d.v"), "w").write(text)
+            one, other = ((status, sorted(out.splitlines()), files) for status, out, files, _ in (without, whole["--run"]))
+            if one != other:
+                if keep:
+                    os.makedirs(keep, exist_ok=True)
+                    open(os.path.join(keep, f"{seed}.v"), "w").write(text)
+                return seed, "DIFFERS", "the run that saves from one that does not"
+        for saver in hosts:
+            for host, (cmd, env) in hosts.items():
+                if (saver == "event queue") != (host == "event queue") or whole[saver][:3] != whole[host][:3]:
+                    continue   # (another plan; or two that differ without a $save: a race)
+                def again():
+                    for old in written():
+                        os.remove(path(old))
+                    shutil.copytree(path("of " + saver), t, dirs_exist_ok=True)
+                    return run(cmd + ["+again"], **env)
+                is_ = again()
+                while there := re.search(r"`([^`]+)` is there already, and the run had written nothing", is_[3]):   # (it does not write over that)
+                    os.remove(path(os.path.join("of " + saver, there[1])))
+                    is_ = again()
+                want = whole[host]
+                rest = want[1][want[1].index("SAVED"):]
+                # (At time 0 others may print before the statement that restarts.)
+                said = is_[1][:-len(rest)] if is_[1].endswith(rest) and want[1].startswith(is_[1][:-len(rest)]) else None
+                if said is not None and (is_[0], is_[2]) == (want[0], want[2]):
+                    continue
+                if keep:
+                    os.makedirs(keep, exist_ok=True)
+                    open(os.path.join(keep, f"{seed}.v"), "w").write(text)
+                what = "output" if said is None or is_[0] != want[0] else next(f for f in {**want[2], **is_[2]} if is_[2].get(f) != want[2].get(f))
+                lines, wanted = (is_[1].splitlines(), rest.splitlines()) if what == "output" else ([l.decode(errors="replace") for l in x[2].get(what, b"").splitlines()] for x in (is_, want))
+                at = next((i for i, (p, q) in enumerate(zip(lines, wanted)) if p != q), min(len(lines), len(wanted)))
+                return seed, "DIFFERS", f"{host} from the state of {saver}, {what} line {at + 1}: `{lines[at] if at < len(lines) else ''}` uninterrupted `{wanted[at] if at < len(wanted) else ''}` (status {is_[0]} {want[0]}) {next((l for l in is_[3].splitlines() if 'restart' in l), '')[:200]}"
+    return seed, "same", ""
+
+
 def compare(job):
     seed, vera, keep, programs = job[:4]
     if job[4:] == ("blocks",):   # half of them read the output every cycle
@@ -386,6 +502,8 @@ def compare(job):
     if DUMP and "$dumpvars" not in src and "module top;" in src:
         how = ["$dumpvars;", "$dumpvars(0, top);", f"$dumpvars({seed // 8 % 3 + 1}, top);", f"$dumpvars; #{seed % 40 * 5 + 3} $dumpoff; #{seed % 7 * 5 + 5} $dumpon;", "$dumpvars;", "#23 $dumpvars;", "$dumpvars; #53 $dumpall;", "$dumpvars;" if "function" in src else "$dumplimit(20000); $dumpvars;"][seed % 8]
         src = src.replace("module top;", f'module top; initial begin $dumpfile("d.vcd"); {how} end', 1)
+    if SAVE:
+        return restarted(seed, src, vera, keep, programs, job[4] if job[4:] else "designs")
     with tempfile.TemporaryDirectory() as t:
         v, exe = os.path.join(t, "d.v"), os.path.join(t, "d")
         open(v, "w").write(src)
@@ -498,14 +616,15 @@ def main():
     ap.add_argument("--seeds", default="1..60")
     ap.add_argument("--keep", default="")
     ap.add_argument("-j", type=int, default=2)
-    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "meshes", "constructs", "exprs", "clocks", "races", "formats", "lists", "moments", "delays", "events"], default="designs")
+    ap.add_argument("--kind", choices=["designs", "blocks", "benches", "functions", "habits", "buses", "instances", "meshes", "constructs", "exprs", "clocks", "races", "formats", "lists", "moments", "delays", "events", "saves"], default="designs")
     ap.add_argument("--no-programs", action="store_true", help="only --run, with and without the static schedule")
     ap.add_argument("--vpi", nargs="?", const="inputs/observe.c", help="with a VPI application of tests/vpi (needs cc): one that looks at everything, or uncalled.c, which nobody calls: the program against --run")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--dump", action="store_true", help="every bench writes a value change dump, which is compared too")
+    ap.add_argument("--save", action="store_true", help="the state of every run is saved, and others go on from there")
     a = ap.parse_args()
-    global DUMP
-    DUMP = a.dump
+    global DUMP, SAVE
+    DUMP, SAVE = a.dump, a.save
     if a.vpi:
         global APPLICATION
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

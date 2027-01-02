@@ -11,7 +11,7 @@
 
 namespace vams {
 
-// Whether anything but the output variables hangs on the analysis: a current, a state, a text, what `watch` says. (A model that computes
+// Whether anything but the output variables hangs on the analysis: a current, a state (whoever reads it), a text, what `watch` says. (A model that computes
 // values to be shown under analysis("static") computes them at every point, and has no field for it.)
 static bool hangsOnAnalysis(const AmirModule& m) {
   const std::vector<ir::Inst>& insts = m.body.insts;
@@ -21,6 +21,7 @@ static bool hangsOnAnalysis(const AmirModule& m) {
     if (static_cast<AOp>(insts[i].op) == AOp::CallN && static_cast<Builtin>(insts[i].a) == Builtin::Analysis)
       on[i] = asksForAnalysis(m, insts[i]), any = any || on[i];
   if (!any) return false;
+  const std::vector<uint8_t> written = be::storedFirst(m);  // (any other one that is kept is a state)
   ControlDeps control(m.body);
   auto chooses = [&](uint32_t block) {
     const ir::Inst& end = insts[m.body.blocks[block].first + m.body.blocks[block].count - 1];
@@ -43,7 +44,7 @@ static bool hangsOnAnalysis(const AmirModule& m) {
         if (op == AOp::Phi)
           for (const uint32_t from : b.pred) is = is || (from != kNone32 && (chooses(from) || decided(from)));
         if (op == AOp::Store) {
-          if ((is || by) && m.core.asked(in.a)) return true;
+          if ((is || by) && (m.core.asked(in.a) || (m.memory[in.a].retained && !written[in.a]))) return true;
           if ((is || by) && !std::exchange(memory[in.a], 1))
             more = true;  // (read by nothing else, it is one to be shown)
           continue;

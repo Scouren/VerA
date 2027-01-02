@@ -82,7 +82,7 @@ Every function whose answer hangs on the analysis or on the simulator. What the 
 |---|---|
 | `analysis("noise")` and no other name | needs nobody: 1 in the entry `noise`, 0 in every other, so 0 at the operating point of a noise analysis too. In a model with the field `$analysis` it goes by that, and is 1 there |
 | `analysis()` of other names | by two fields of the instance. `$static`: 1 where time stands still. `$analysis`: 3 `dc`, 4 `tran`, 5 `ac`, 6 `noise`, 2 `nodeset` (`enum vams_analysis` in `vams_sim.h`; 3 before anybody says), for the operating point of that analysis as for the analysis itself. So the answers are those of LRM table 4-22: at the first point of a transient `static`, `ic` and `tran`, at each later one `tran` alone. `nodeset` is 1 where the simulator writes 2, and then none but it and, by `$static`, `static`. A name that the table does not have is 0 |
-| the same where only output variables hang on it | no field. Such a variable holds what it would hold in an operating point at these potentials, whatever the analysis is: HiCUM has its values to be shown under `analysis("static")` |
+| the same where only output variables hang on it, and no state between | no field. Such a variable holds what it would hold in an operating point at these potentials, whatever the analysis is: HiCUM has its values to be shown under `analysis("static")` |
 | `@(initial_step)`, `@(final_step)` | the first `accept`, and the one with the field `$final`; with names, `$analysis` too ([Events](#events)) |
 | `$abstime` | the field `$abstime` |
 | `$temperature`, `$vt` | `set_simparam`, 300.15 K before |

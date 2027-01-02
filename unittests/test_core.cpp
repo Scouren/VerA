@@ -1073,6 +1073,20 @@ TEST(a_core_device_knows_the_analysis) {
   CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), 1e-9);
   paced.fields["$analysis"] = VAMS_ANALYSIS_AC;
   CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), INFINITY);
+  // A state that only a value to be shown reads.
+  Run counted("counted", R"(module counted(p, n); inout p, n; electrical p, n; (* desc="steps" *) real steps; real q;
+    analog begin
+      if (analysis("tran")) q = q + 1.0;
+      steps = q;
+      I(p, n) <+ V(p, n);
+    end endmodule)");
+  if (!counted.at) return;
+  counted.begin();
+  CHECK_EQ(int(counted.at->state_count), 1);
+  CHECK_EQ(int(counted.at->remembers), 1);
+  for (const uint8_t analysis : {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_DC})
+    counted.fields["$analysis"] = analysis, counted.accept(0.0, {1.0, 0.0});
+  CHECK_EQ(counted.state[0], 2.0);
   // Values to be shown are those of an operating point, and ask nobody.
   Core shown("shown", R"(module shown(p, n); inout p, n; electrical p, n; (* desc="current" *) real op_i;
     analog begin

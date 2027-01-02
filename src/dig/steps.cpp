@@ -122,17 +122,21 @@ void Kernel::sweepEvent(std::vector<uint32_t>* woken) {
   // The cycle that waits has older inputs than a clock that hangs on them must have, or than logic that looks now or
   // not at all.
   const bool looksNow = cycle.waits && cycle.listed;
+  bool left = false;
   if (cycle.queued && (cycle.hide || looksNow))
     for (uint32_t i = 0; i < cycle.comps.size(); ++i)
       if (cycle.comps[i].in && ((program->components[i].flow & vd_component::kOwnNets) || looksNow) &&
           !loadExternal(i, true, true)) {
         cycle.netLater = true;  // (Kernel::runPendingInCells: those that wait go by the older nets)
-        leaveCycles(i);         // (all of them: a design with such a clock is one component)
-        cycle.netLater = false;
-        runSweep();
-        woken_ = nullptr;
-        return;
+        leaveCycles(i);
+        left = true;
       }
+  if (left) {
+    cycle.netLater = cycle.active != 0;  // who has stayed takes the newer nets after the cycle
+    runSweep();
+    woken_ = nullptr;
+    return;
+  }
   KernelStep step{*this};
   logicSettles(step);
   woken_ = nullptr;

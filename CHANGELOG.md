@@ -24,6 +24,8 @@
 - A latch behind a flip-flop that is a primitive without a delay, which a register closes at the same clock edge (`always @* if (!en) l = p;`), held the output of before the edge; the cell gives the new one
   while the latch is still open. `vera --run` and programs, in releases too. The cells of such a design stay primitives now, and it runs slower.
 - A compiled program could lose a write of a clocked register, and do another twice, at an edge with both `<= #1` and `<=`, if exactly so many writes were due that a list had to make room.
+- A compiled program could give a register the data of the edge before: in a large design, whose data move within the `#d` of `<= #d` behind a clock edge, and which has a block that reads something its
+  list leaves out. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.

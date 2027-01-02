@@ -2,8 +2,8 @@
 //
 // A primitive without a delay gives its output at the edge, and a latch that is open then lets it pass. When a `<=` of the same time step
 // closes the latch, it holds the new output. As a process that writes with `<=` itself the flip-flop would come together with what closes the
-// latch, and the latch would hold the old one. No order of evaluation mends that, and the kernels write all registers at once. So where there is such a
-// latch the flip-flops stay primitives.
+// latch, and the latch would hold the old one. Nor may what a `<=` writes pass a latch that the flip-flop has closed before. No order of
+// evaluation mends that, and the kernels write all registers at once. So where there is such a latch the flip-flops stay primitives.
 //
 //   * what holds a value: an `always` block that leaves a variable unwritten on some path, a primitive whose table goes by levels and keeps its
 //     state, and logic in a loop (two nand gates, `assign q = en ? d : q`);
@@ -249,12 +249,8 @@ struct Latches {
     from.resize(n), late.assign(n, 0), cell.assign(n, 0);
     processes(), gates(), assigns(), loops();
     std::map<std::pair<uint32_t, uint32_t>, bool> moves;  // (table, input) -> ...
-    for (const Holder& h : holders) {
-      Objs lates, cells, data = h.data;
-      back(h.close, &lates, nullptr);
-      if (lates.empty()) continue;
-      add(data, h.close);
-      back(std::move(data), nullptr, &cells);
+    // Whether one of the flip-flops moves without one of these variables.
+    auto apart = [&](const Objs& lates, const Objs& cells) {
       for (uint32_t c : cells) {
         const Gate& g = k.gates[c];
         for (uint32_t i = 0; i < g.inputs.size() && !lates.empty(); ++i) {
@@ -266,6 +262,15 @@ struct Latches {
           if (std::ranges::any_of(lates, [&](uint32_t o) { return !std::ranges::contains(roots, o); })) return true;
         }
       }
+      return false;
+    };
+    for (const Holder& h : holders) {
+      Objs closeLates, closeCells, lates, cells, data = h.data;
+      back(h.close, &closeLates, &closeCells);
+      if (closeLates.empty() && closeCells.empty()) continue;
+      add(data, h.close);
+      back(std::move(data), &lates, &cells);
+      if (apart(closeLates, cells) || apart(lates, closeCells)) return true;
     }
     return false;
   }

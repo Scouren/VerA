@@ -23,6 +23,8 @@
   are written in different `always` blocks. In releases too; `vera --run` was right, and so were `@(...)` and a `wait` for a net.
 - A latch behind a flip-flop that is a primitive without a delay, which a register closes at the same clock edge (`always @* if (!en) l = p;`), held the output of before the edge; the cell gives the new one
   while the latch is still open. `vera --run` and programs, in releases too. The cells of such a design stay primitives now, and it runs slower.
+- The other way round: a latch that such a flip-flop closes, and whose data a register gives that is written with `<=` at the same edge (`always @* if (!c) h = r;`), took the new data where somebody
+  watches it (`$monitor`); it is closed by then, and keeps the old ones. `vera --run` and programs, in releases too. Such a design, too, runs slower now.
 - A compiled program could lose a write of a clocked register, and do another twice, at an edge with both `<= #1` and `<=`, if exactly so many writes were due that a list had to make room.
 - A compiled program could give a register the data of the edge before: in a large design, whose data move within the `#d` of `<= #d` behind a clock edge, and which has a block that reads something its
   list leaves out. In releases too; `vera --run` was right.

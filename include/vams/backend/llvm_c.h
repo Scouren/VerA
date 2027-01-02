@@ -451,6 +451,7 @@ void LLVMSetOperand(LLVMValueRef User, unsigned Index, LLVMValueRef Val);
 LLVMValueRef LLVMIsAInstruction(LLVMValueRef Val);
 LLVMValueRef LLVMIsAArgument(LLVMValueRef Val);
 LLVMValueRef LLVMIsAAllocaInst(LLVMValueRef Val);
+LLVMValueRef LLVMIsAGetElementPtrInst(LLVMValueRef Val);
 LLVMValueRef LLVMIsAPHINode(LLVMValueRef Val);
 LLVMValueRef LLVMGetBasicBlockTerminator(LLVMBasicBlockRef BB);
 LLVMUseRef LLVMGetFirstUse(LLVMValueRef Val);

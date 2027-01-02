@@ -1074,6 +1074,8 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
     }
     case VAMS_STATE_REVERT:
       if (m->num_state) memcpy(next, prev, 8u * m->num_state);
+      for (uint32_t k = 0; k < m->num_op_sites; ++k)
+        AT(vams_op_state, inst, l.inst_op_acc)[k].flags &= (uint8_t)~VAMS_OP_HAPPENED;
       d->reject = 0;
       return 0;
     case VAMS_STATE_QUERY: return d->reject;

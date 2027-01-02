@@ -447,7 +447,7 @@ enum {
   VAMS_STATE_COMMIT_WAVEFORMS = 3,
   /* The last update is a solution, and the same time is to be solved again, since something outside has answered it: a
    * digital half that an event of it woke. The events (cross, above, timer, absdelta) that came to be in it stay events
-   * in every update until the commit, so that each happens once. Returns 4; a library without it returns 0. */
+   * in every update until the commit, so that each happens once; a revert takes that back. Returns 4; a library without it returns 0. */
   VAMS_STATE_KEEP_EVENTS = 4
 };
 

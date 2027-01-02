@@ -251,6 +251,14 @@ struct Mixed : RunnerCore {
     publishProbes(t);
     return true;
   }
+  // ... at a time where the digital half has been already: it has changed what the analog one reads, or ended the run.
+  bool answered = false;
+  bool solveAnswered(double t) {
+    answered = true;
+    const bool ok = solve(t);
+    answered = false;
+    return ok;
+  }
   // ... of which the digital half knows nothing yet: the step may turn out too long.
   bool attempt(double t, int depth = 0) {
     PointInfo pi;
@@ -302,7 +310,7 @@ struct Mixed : RunnerCore {
     // the same point again), as the reference runner does.
     if (options.observer && prev && pi.dt > 0 && !std::isfinite(r.retryAt) && depth < 16) {
       int verdict = options.observer->converged(t, pi.dt, pi.analysis, x);
-      if (verdict == 1 && restart > 0.0) verdict = 2;  // no step to halve: the left limit stands
+      if (verdict == 1 && answered) verdict = 2;  // the digital half has been here: no way back before this time
       if (verdict == 1) return attempt(*prev + (t - *prev) / 2, depth + 1);
       if (verdict == 2) return attempt(t, depth + 1);
     }
@@ -331,7 +339,7 @@ struct Mixed : RunnerCore {
     if (!accInfo.finalStep && !result.initialFinish &&
         (result.finish || (dig->finished() && dig->status() == 0 && timeOf(dig->now(), *acc) <= *acc))) {
       finalTime = *acc;
-      if (!solve(*acc)) return false;
+      if (!solveAnswered(*acc)) return false;
     }
     if (result.unknownRead) {
       out += "error: at t = " + formatShortest(accInfo.time) + " an analog block of module `" + module +
@@ -495,7 +503,7 @@ struct Mixed : RunnerCore {
   // the digital half has had the events of that solution, too. (Not in the operating point, which is still settling.)
   bool solveAgain() {
     if (prev) device.keepEvents();
-    return leftLimit(*acc) && solve(*acc);
+    return leftLimit(*acc) && solveAnswered(*acc);
   }
   // accept(t) where the digital half has already gone to t and changed values there.
   bool acceptChanged(double t) {
@@ -505,7 +513,7 @@ struct Mixed : RunnerCore {
       if (acc && !finish()) return false;
       if (stopRun) return true;
       if (!leftLimit(t, true)) return false;
-      if (!std::isfinite(crossed)) return solve(t);
+      if (!std::isfinite(crossed)) return solveAnswered(t);
       early = true;
       const bool ok = accept(crossed);
       early = false;

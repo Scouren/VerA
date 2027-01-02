@@ -1,0 +1,20 @@
+//@ check: vpi
+//@ run: reject_answer.c
+//@ args: --vpi-testbench={here}/reject_answer.c
+// The design of tests/vpi/reject_answer.c: the digital half answers a crossing at its own time, and nothing in the circuit holds a waveform.
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module reject_answer(v);
+  inout v;
+  electrical v;
+  reg low;
+  integer analog_, digital_;
+  initial begin low = 0; digital_ = 0; end
+  always @(cross(V(v) - 1, 1, 1p)) begin digital_ = digital_ + 1; low = 1; end
+  analog begin
+    @(initial_step) analog_ = 0;
+    V(v) <+ low ? 0 : 0.5e9 * $abstime;
+    @(cross(V(v) - 1, 1, 1p)) analog_ = analog_ + 1;
+    $strobe("%.4f ns  v %.3f  analog %0d  digital %0d", $abstime * 1e9, V(v), analog_, digital_);
+  end
+endmodule

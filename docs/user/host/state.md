@@ -116,7 +116,8 @@ If something outside the device answers an event at the same time, such as a
 digital half that resets an integrator, solve that time again, and say
 `VAMS_STATE_KEEP_EVENTS` before you do. What has happened at a time stays
 happened: the events of the solution before stay events until the commit, also
-where the new solution lies far from the crossing, and each happens once.
+where the new solution lies far from the crossing, and each happens once. If
+that time is not accepted after all, `VAMS_STATE_REVERT` takes them back.
 
 ### Breakpoints and the length of a step
 

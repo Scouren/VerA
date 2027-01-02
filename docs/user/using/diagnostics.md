@@ -103,6 +103,7 @@ preference.
 | `run` | VA1201 | a warning of a Verilog run, such as a file that cannot be opened |
 | `limit` | VA0909 | a `$limit` that limits nothing in a device of `--emit=core` ([`$limit`](limit.md)) |
 | `core-fixed` | VA0912 | a question to the simulator (`$port_connected`, `$simprobe`, `$xposition` ...) that a device of `--emit=core` answers by itself |
+| `discontinuity` | VA0913 | a `$discontinuity` that the simulator of a device of `--emit=core` does not get to know of, because it runs by no event |
 | `osdi-ac` | VA0907 | an operator whose small signal OSDI cannot say |
 | `gpu` | VA0906 | a module that has no kernel for a graphics card |
 | `synth-ignored`, `synth-mismatch`, `synth-latch`, `synth-blackbox` | VA1601 to VA1604 | `--emit=rtlil`: what is left out, where netlist and simulation can differ, a latch, a module without a definition |

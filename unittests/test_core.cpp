@@ -1212,6 +1212,35 @@ TEST(a_core_device_rejects_an_iterate) {
   }
 }
 
+// A jump that the model announces: what an event does `jumped` says already, of the rest the compiler says that nobody hears it.
+TEST(a_core_device_names_the_jump_that_nobody_hears_of) {
+  struct Case {
+    const char *name, *body;
+    bool lost;
+  };
+  for (const Case& c : {
+           Case{"jumps", "if (V(a, c) > 1.0) $discontinuity(0);", true},
+           {"bends", "if (V(a, c) > 1.0) $discontinuity(1);", true},
+           {"says_no_degree", "if (V(a, c) > 1.0) $discontinuity;", true},
+           {"jumps_behind_an_event", "@(cross(V(a, c) - 1.0, +1)) q = 1.0; if (q > 0.5) $discontinuity(0);", true},
+           {"jumps_at_an_event", "@(cross(V(a, c) - 1.0, +1)) begin q = 1.0; $discontinuity(0); end", false},
+           {"jumps_at_one_of_two", "@(cross(V(a, c) - 1.0, +1) or timer(1u)) if (q < 0.5) $discontinuity(1);", false},
+           {"takes_back", "if (V(a, c) > 1.0) $discontinuity(-1);", false},
+           {"never", "if (0) $discontinuity(0);", false},
+       }) {
+    Run d(c.name, std::string("module ") + c.name + "(a, c); inout a, c; electrical a, c; real q; analog begin " +
+                      c.body + " I(a, c) <+ V(a, c); end endmodule");
+    if (!d.at) return;
+    if (d.messages.contains("VA0913") != c.lost) ut::fail(__FILE__, __LINE__, std::string(c.name) + ": " + d.messages);
+    if (!std::string_view(c.name).starts_with("jumps_at")) continue;
+    d.begin();
+    d.accept(0.0, {0.0, 0.0});
+    d.fields["$static"] = 0.0;
+    CHECK(!d.accept(0.5e-6, {0.5, 0.0}));
+    CHECK(d.accept(0.9e-6, {1.0, 0.0}));
+  }
+}
+
 // `remembers` beside what the state really does: on every card of two switches the same point with other numbers in the state, NaN among
 // them. What the compiler does not see may make the number too high, never too low.
 TEST(a_core_device_says_who_reads_its_state) {

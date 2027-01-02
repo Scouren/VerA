@@ -1,5 +1,8 @@
 // The front end of an analog or mixed-signal design: syntax tree to optimised analog IR. No back end.
+#include <algorithm>
+
 #include "stage_timer.h"
+#include "vams/ir/control_deps.h"
 #include "vams/mixed/mixed.h"
 #include "vams/sema/lints.h"
 #include "vams/sema/port_ranges.h"
@@ -172,6 +175,44 @@ void reportLostNoise(Compilation& c, DiagSink& sink, const AmirModule& m) {
   }
 }
 
+bool isDiscontinuity(const ir::Inst& in) {
+  return static_cast<AOp>(in.op) == AOp::SysTask && static_cast<SysTask>(in.a) == SysTask::Discontinuity;
+}
+// The syntax nodes of the `$discontinuity` calls that run by an event, in a module whose events are still calls. What an event of
+// a device of --emit=core does sets its state `jumped`; at the first point and behind the last one there is no step to begin anew.
+std::vector<uint32_t> jumpsOfEvents(const AmirModule& m) {
+  std::vector<uint32_t> out;
+  if (std::ranges::none_of(m.body.insts, isDiscontinuity)) return out;
+  ControlDeps on(m.body);
+  auto happened = [&](auto&& self, uint32_t v) -> bool {  // an event, where v holds
+    const ir::Inst& in = m.body.insts[v];
+    if (static_cast<AOp>(in.op) == AOp::LogOr) return self(self, in.a) && self(self, in.b);
+    return static_cast<AOp>(in.op) == AOp::CallOp && info(static_cast<Builtin>(in.a)).cls == BuiltinClass::Event;
+  };
+  for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
+    const ir::Block& b = m.body.blocks[k];
+    for (uint32_t i = b.first; i < b.first + b.count; ++i)
+      if (isDiscontinuity(m.body.insts[i]) && std::ranges::any_of(on.of(k), [&](uint32_t from) {
+            const ir::Block& by = m.body.blocks[from];
+            return happened(happened, m.body.insts[by.first + by.count - 1].a);
+          }))
+        out.push_back(m.body.origin[i]);
+  }
+  return out;
+}
+// VA0913, of the module as it is emitted: the other ones. (Of degree -1: vams_core_layout.rejects.)
+void reportLostJumps(Compilation& c, DiagSink& sink, const AmirModule& m, const std::vector<uint32_t>& announced) {
+  for (uint32_t i = 0; i < m.body.insts.size(); ++i) {
+    if (!isDiscontinuity(m.body.insts[i]) || std::ranges::contains(announced, m.body.origin[i])) continue;
+    if (const std::vector<uint32_t> cells = argCellsOf(m, m.body.insts[i]);
+        !cells.empty() && m.body.insts[cells[0]].a != kNone32)
+      if (const ir::Inst& degree = m.body.insts[m.body.insts[cells[0]].a];
+          static_cast<AOp>(degree.op) == AOp::Const && m.consts[degree.a] < 0.0)
+        continue;
+    sink.report(DiagId::CoreDiscontinuity, tokenSpan(c.ast, NodeId(m.body.origin[i])));
+  }
+}
+
 // HIR -> AMIR -> optimised AMIR, one independent task per module: each reads its HModule and writes its
 // own slot and its own diagnostics, merged in module order, so the result is the same for any -j.
 void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineCode) {
@@ -180,6 +221,7 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
   c.amir.modules.resize(n);
   std::vector<DiagSink> sinks(n, DiagSink(&c.options.diag));
   std::vector<std::string> passDumps(n);
+  std::vector<std::vector<uint32_t>> announced(n);  // jumpsOfEvents
   auto forEachModule = [&](auto&& fn) {
     if (threads) return threads->parallelFor(n, fn);
     for (size_t i = 0; i < n; ++i) fn(i);
@@ -192,6 +234,7 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
     // In order: the names are interned. (A testbench knows the source's unknowns only.)
     for (size_t i = 0; o.emit == EmitKind::Core && !o.codegen.testbenchDevice && i < n; ++i)
       coreNets(c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); });
+    for (size_t i = 0; o.emit == EmitKind::Core && i < n; ++i) announced[i] = jumpsOfEvents(c.amir.modules[i]);
     for (size_t i = 0; o.emit == EmitKind::Core && i < n; ++i)
       coreOperators(
           c.amir.modules[i], [&](std::string_view s) { return c.strings.intern(s); },
@@ -213,6 +256,7 @@ void lowerUnit(Compilation& c, ThreadPool* threads, bool optimise, bool machineC
     });
   }
   for (size_t i = 0; i < n; ++i) {
+    if (o.emit == EmitKind::Core) reportLostJumps(c, sinks[i], c.amir.modules[i], announced[i]);
     c.diags.append(sinks[i].all());
     c.output += passDumps[i];
   }

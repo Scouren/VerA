@@ -45,6 +45,7 @@
 - Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
   point was limited, and the layout says which devices can (`rejects`).
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
+- `$discontinuity(0)` and those of a higher degree have a warning (VA0913) where they run by no event: nothing tells the simulator of them. What an event does it learns by `jumped`.
 - What a device answers by itself has a warning (VA0912): `$port_connected`, `$xposition` and its like, `$simprobe`, a `$simparam` in the default of a parameter. `$simparam("iteration")`
   is refused.
 - `transition` and `slew` let a small signal pass as it is (LRM 4.5.8, 4.5.9). Such a device has the field `$analysis`.

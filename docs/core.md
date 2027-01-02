@@ -93,7 +93,9 @@ Every function whose answer hangs on the analysis or on the simulator. What the 
 | `$port_connected` | 1, with the warning `VA0912` |
 | `$xposition`, `$yposition`, `$angle`, `$hflip`, `$vflip` | 0, 0, 0, 1, 1, with the warning `VA0912`; a parameter of the card after an `aliasparam` |
 | `$simprobe` of another instance | its third argument, with the warning `VA0912` |
-| `$limit`, `$discontinuity`, `$bound_step` | [Limits](#limits), `rejects`, [Events](#events) |
+| `$limit`, `$bound_step` | [Limits](#limits), [Events](#events) |
+| `$discontinuity(-1)` | `rejects` |
+| `$discontinuity`, `$discontinuity(0)` and of a higher degree | nothing but what an event sets with it or without, `jumped` ([Events](#events)). A call that runs by no event has the warning `VA0913` |
 | `ac_stim`, `$random` and the distributions, `$test$plusargs`, `$value$plusargs`, `$table_model`, files, `$simparam$str` | refused (`VA0908`) |
 | `$realtime` | an error in analog code everywhere (`VA0318`) |
 

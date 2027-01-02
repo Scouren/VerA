@@ -51,7 +51,8 @@ formats every task that prints, with random formats and values (tools/digital_fo
 and is told of value changes and statements: a program compiled for applications against --run.
 --save puts a $save somewhere into the run of every design: between two events, at a clock edge, in a fork, in an automatic
 task. `--run`, the event queue alone and the program each save and go on; then `--run` and the program start again from
-the state of each, and what they print and dump from there on must be what the uninterrupted run did.
+the state of each, and what they print and dump from there on must be what the uninterrupted run did. With --holds variables and
+nets of the design are forced or assigned for a while, for a program has to know more of them than `--run` does (9.3).
 Exit status 1 and the seeds when a design differs.
 
 To compare two versions, build each whole from its commit (`nix build "git+file://$PWD?rev=HASH" --out-link DIR`). A `vera`
@@ -374,17 +375,50 @@ def watched(dump, shared):
     return "".join(x for x, y in zip(lines, lines[1:] + [""]) if not (x[0] == "#" and y[:1] in ("#", "")))
 
 
-SAVE = False   # --save
+SAVE = HOLDS = False   # --save, --holds
 
 
-def saving(seed, src, ticks, again="again"):
-    """The design with a module beside it that saves its state, about when `ticks` have passed."""
+def dumped(text):
+    """The variables and nets below `top` that a dump names: (path, kind, width)."""
+    scopes, found = [], []
+    for line in text.split("$enddefinitions")[0].splitlines():
+        w = line.split()
+        if w[:1] == ["$scope"]:
+            scopes.append((w[1], w[2]))
+        elif w[:1] == ["$upscope"]:
+            scopes.pop()
+        elif w[:1] == ["$var"] and w[1] in ("reg", "wire") and len(scopes) > 1 and scopes[0][1] == "top" and all(k in ("module", "begin") for k, _ in scopes):
+            if re.fullmatch(r"\w+", w[4]):
+                found.append((".".join(n for _, n in scopes) + "." + w[4], w[1], int(w[2])))
+    return found
+
+
+def holds(r, save, when, names, src):
+    """Forces and procedural assignments that end: most of them shortly before `save`, when the state is saved, some after it, and
+    most of them on what `always @*` blocks assign: such a variable keeps the value until its block runs again."""
+    blocks = re.findall(r"always @ ?(?:\(\*\)|\*)(.*?)(?=\b(?:always|initial|assign|endmodule)\b)", src, re.S)
+    logic = {v for b in blocks for v in re.findall(r"(\w+)\s*(?:\[[^]]*\]\s*)?=(?!=)", b)}
+    first = [n for n in names if n[0].split(".")[-1] in logic]
+    near = lambda: int((save + 2) ** r.random())
+    text = ""
+    for path, kind, width in dict.fromkeys(r.choice(first if first and r.random() < 0.8 else names) for _ in range(r.randrange(2, 9))):
+        begin, end = ("assign", "deassign") if kind == "reg" and r.random() < 0.3 else ("force", "release")
+        last = max(save + near() if r.random() < 0.3 else save - near(), 2)
+        first = max(last - near(), 1)
+        text += f"  initial begin #{when(first)} {begin} {path} = {width}'h{r.getrandbits(width):x}; #{when(last - first)} {end} {path}; end\n"
+    return "module holds_;\n" + text + "endmodule\n"
+
+
+def saving(seed, src, ticks, again="again", names=()):
+    """The design with a module beside it that saves its state, about when `ticks` have passed; with `names` another that holds some of these."""
     r = random.Random(seed * 7 + 1)
     scale = re.search(r"`timescale\s+(\d+)\s*(\w+)\s*/\s*(\d+)\s*(\w+)", src)
     power = {"s": 0, "ms": -3, "us": -6, "ns": -9, "ps": -12, "fs": -15}
     unit = int(scale[1]) * 10.0 ** power[scale[2]] if scale else 1.0
     steps = int(scale[3]) * 10.0 ** power[scale[4]] if scale else 1.0
-    at = f"{r.randrange(ticks + 1) * steps / unit:.6f}".rstrip("0").rstrip(".") or "0"
+    when = lambda t: f"{t * steps / unit:.6f}".rstrip("0").rstrip(".") or "0"
+    moment = r.randrange(ticks + 1)
+    at = when(moment)
     save = '$save("d.sav"); $display("SAVED");'
     clock = re.search(r"module top;(?:(?!endmodule).)*?\breg (?:\[[^]]*\] )?clk\b", src, re.S)
     how = r.choice(["plain", "late", "fork", "task"] + ["edge", "edge"] * bool(clock))
@@ -406,7 +440,7 @@ module saves_;
   end endtask
   initial if ($test$plusargs("{again}")) $restart("d.sav"); else begin {body} end
 {beside}endmodule
-"""
+""" + (holds(r, moment, when, names, src) if names else "")
 
 
 def restarted(seed, src, vera, keep, programs, job_kind):
@@ -419,12 +453,12 @@ def restarted(seed, src, vera, keep, programs, job_kind):
             files = {f: re.sub(rb"^\$date.*", b"", open(path(f), "rb").read(), count=1) for f in written()}
             return status, out, files, err
         # How long it runs, by a dump.
-        open(path("d.v"), "w").write(src if "$dumpvars" in src else src + '\nmodule ends_; initial begin $dumpfile("d.vcd"); $dumpvars(1); end endmodule\n')
+        open(path("d.v"), "w").write(src if "$dumpvars" in src else src + '\nmodule ends_; initial begin $dumpfile("d.vcd"); $dumpvars(%s); end endmodule\n' % ("0, top" if HOLDS else "1"))
         a = run([vera, "-w", "--run", "d.v"])
         times = re.findall(rb"^#(\d+)", a[2].get("d.vcd", b""), re.M)
         if a[0] == 1 or not times:
             return seed, "refused" if a[0] == 1 else "none", a[3][:200] or "nothing is dumped"
-        text = saving(seed, src, int(times[-1]))
+        text = saving(seed, src, int(times[-1]), names=dumped(a[2]["d.vcd"].decode(errors="replace")) if HOLDS else ())
         open(path("d.v"), "w").write(text)
         hosts = {"--run": ([vera, "-w", "--verify-each", "--run", "d.v"], {}), "event queue": ([vera, "-w", "--run", "d.v"], {"VERA_DIG_PLAN": "0"})}
         if programs:
@@ -444,6 +478,12 @@ def restarted(seed, src, vera, keep, programs, job_kind):
             os.mkdir(path("of " + name))
             for file in written() + ["d.sav"]:
                 shutil.copy(path(file), path("of " + name))
+        if "program" in whole and whole["program"][:3] != whole["--run"][:3]:   # (it takes races as --run does)
+            if keep:
+                os.makedirs(keep, exist_ok=True)
+                open(os.path.join(keep, f"{seed}.v"), "w").write(text)
+            (_, out, files, _), (_, wanted, others, _) = whole["program"], whole["--run"]
+            return seed, "DIFFERS", "the program from --run, before anybody goes on: " + ("output" if out != wanted else next((f for f in {**files, **others} if files.get(f) != others.get(f)), "status"))
         # To save is not to change anything. (The lines of a time step in any order: a process with a $save is a thread.)
         if "// race" not in src and job_kind != "benches":
             open(path("d.v"), "w").write(text.replace('$save("d.sav");', ";"))
@@ -622,9 +662,10 @@ def main():
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--dump", action="store_true", help="every bench writes a value change dump, which is compared too")
     ap.add_argument("--save", action="store_true", help="the state of every run is saved, and others go on from there")
+    ap.add_argument("--holds", action="store_true", help="with --save: forces and procedural assignments that end, on variables and nets of the design")
     a = ap.parse_args()
-    global DUMP, SAVE
-    DUMP, SAVE = a.dump, a.save
+    global DUMP, SAVE, HOLDS
+    DUMP, SAVE, HOLDS = a.dump, a.save, a.holds
     if a.vpi:
         global APPLICATION
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

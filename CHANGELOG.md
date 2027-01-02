@@ -10,10 +10,18 @@
   which a block read the logic behind that input as the newer value made it, in releases too.
 - The last time step in the value change dump of a compiled program, the one that `$finish` ends, could show a variable of an `always @*` block with a value that the block gives it on its way, in
   releases too. What the program printed was right, and so was the dump of `vera --run`.
+- A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
+  time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
+
+**Verilog designs for a circuit simulator**
+
+- `--emit=core --digital` writes a Verilog design as LLVM IR text, with a record of its pins and three entries: `open`, `turn`, `close`. The simulator calls `turn` at its accepted points and
+  learns what the pins are and when something digital happens next. It links with `libvamscore.a`, one object with the digital kernel, by any C compiler ([docs/core-mixed.md](docs/core-mixed.md)).
+  The digital half of a Verilog-AMS design is to come the same way.
 
 **`--emit=core` has interface version 15**
 
@@ -42,8 +50,10 @@
 **Installing**
 
 - Version 0.30.3 did not build where LLVM's library is installed without its headers, nor with `./build.sh` unless told where they are: one of our own declarations was missing.
-- With a release, a C compiler alone links what VerA makes (the package `gcc`, or `clang`): no C++ compiler is needed. The libraries of `--emit=osdi` and `--emit=shared` have the C++ library in
-  them that they are made with. A small one is 0.2 MB larger for it and loads in a quarter of the time. Without any compiler the message names the packages.
+- With a release, `--emit=osdi` and `--emit=shared` need no C compiler and no linker on the machine any more: the release brings what links them, and uses it where there is a compiler too. For
+  the same `--target-cpu` one source gives the same file on every system then. The C++ library that they are made with is in them: a small one is 0.3 MB larger than with 0.30.3, one of a mixed
+  design 1.4 MB, and they load in less than half the time.
+- Programs (`--emit=exe`) are linked by a C compiler alone (the package `gcc`, or `clang`): no C++ compiler is needed. Without any, the message names the packages.
 
 ## v0.30.3 — 2027-01-01
 

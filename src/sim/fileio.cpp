@@ -203,6 +203,8 @@ void FileTable::write(uint32_t fd, std::string_view text) {
     if (n == 1) {
       if (toStdout) toStdout(text);
       toLog(text);
+    } else if (n == 2 && toStderr) {
+      toStderr(text);
     } else if (n == 2) {
       flushTranscript();
       std::fwrite(text.data(), 1, text.size(), stderr);

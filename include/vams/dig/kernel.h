@@ -752,7 +752,7 @@ struct Kernel : elab::ExprEval {
   uint64_t& statements = hot.statements;
   uint64_t& stepBudget = hot.stepBudget;
   uint32_t& curScope = hot.curScope;    // the scope of the executing statement
-  uint8_t& finished = hot.finished;     // $finish, or a run-time error that ends the run
+  uint8_t& finished = hot.finished;     // $finish, or a run-time error that ends the run; 2: $stop
   const vd_program* program = nullptr;  // a compiled program's code, or null (--run)
   std::vector<LogicVec> vals;
   std::vector<double> reals;

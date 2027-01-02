@@ -85,6 +85,7 @@ struct Source {
   void digitalVariants();
   void libraries();
   void coreDevice();
+  void digitalFile();
 };
 
 // The compiler's and the program's part of `//@ args:`; false: they ask for an output, not a run.
@@ -203,6 +204,33 @@ void Source::coreDevice() {
   judge("core:", t, want, "the program through --device=core");
 }
 
+// A Verilog design as the digital file of --emit=core (docs/core-mixed.md), driven by a C host. What an instance in a simulator
+// cannot have is refused by name.
+void Source::digitalFile() {
+  const fs::path library = fs::path(setting.vera).parent_path() / "libvamscore.a";
+  if (!fs::exists(library)) return;
+  Transcript t = shell("exe", compiler + " --emit=core --digital --name=design -o design.ll " + file);
+  if (t.err.contains("error[VA0902]")) return;
+  const std::string told = t.err;
+  std::string error;
+  if (t.status == 0)
+    writeFile(dir / "exe/design.o",
+              coreObject(readFile(dir / "exe/design.ll"), *resolveTarget(CodegenOptions{}), 1, error));
+  if (!error.empty()) t = {1, "", error};
+  if (t.status == 0)
+    t = shell("exe", std::format("cc -std=c11 -O1 -I {} -o turns {} design.o {} -lm",
+                                 quote((setting.root / "runtime").string()),
+                                 quote((setting.root / "tests/host/turn_run.c").string()), quote(library.string())));
+  if (t.status == 0) t = shell("exe", "./turns" + input), t.err = told + t.err;
+  Transcript want = reference;
+  t.status = t.status != 0, want.status = want.status != 0;
+  for (const char* kind : {"\nwarning: `", "\nerror: `"})  // how many there were: a whole run says it at its end
+    for (Transcript* each : {&t, &want})
+      if (const size_t at = each->err.rfind(kind); at != std::string::npos)
+        each->err.erase(at + 1, each->err.find('\n', at + 1) - at);
+  judge("turns:", t, want, "the digital file of --emit=core");
+}
+
 void Source::check() {
   const std::string source = readFile(path);
   const bool verilog = path.extension() == ".v";
@@ -217,7 +245,7 @@ void Source::check() {
   Transcript t = shell("exe", compiler + " --emit=exe -o model " + file);
   if (t.status == 0) t = program("", "");
   judge("", t, reference, "compiled program");
-  if (t.status == 0 && verilog) digitalVariants();
+  if (t.status == 0 && verilog) digitalVariants(), digitalFile();
   if (t.status == 0 && !verilog && t.err.find("not supported by the reference runner") == std::string::npos)
     libraries(), coreDevice();
   fs::remove_all(dir);
@@ -290,7 +318,7 @@ int exeVsRunMain(const std::string& self, const Config& cfg) {
     all += s.count;
   }
   std::cout << std::format(
-      "exe, threads, events, lib, osdi, plain, core vs --run: {} same, {} differ, {} known to differ "
+      "exe, threads, events, lib, osdi, plain, core, turns vs --run: {} same, {} differ, {} known to differ "
       "(tests/exe_vs_run.known), {} only compile\n",
       all.same, all.differ, all.expected, all.skipped);
   return all.differ || all.stale ? 1 : 0;

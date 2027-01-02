@@ -58,8 +58,10 @@ order they come in.
 `-o FILE` names the output. Without it, an output takes the name of the first
 source file: a program that name alone, a library `lib` before it and `.a` or
 `.so` behind, an OSDI library `.osdi` behind. RTLIL and LLVM IR go to
-standard output. `--emit=exe`, `shared` and `osdi` link with
-`cc`; `--linker=CC` and `--ar=AR` name other programs.
+standard output. `--emit=exe` links with `cc`, and so do `shared` and `osdi`
+where VerA is no release, which brings a linker for them
+([Installing](install.md)). `--linker=CC` names another C compiler, which then
+links all three, and `--ar=AR` another archiver.
 
 An executable takes the run's options itself. `./model --param r=2000` or
 `./model --tolerance=reltol=1e-4` runs an analog testbench again with another
@@ -152,6 +154,7 @@ Options of single outputs:
 | `--name=NAME` | `core` | the model's name in the symbols (default: the module's) |
 | `--values` | `core` | an object with the operating-point values alone |
 | `--messages` | `core` | an object with what the source prints alone: the formats of its `$strobe` and so on, and an entry that gives the numbers |
+| `--digital` | `core` | the digital file of a Verilog design, which links with `libvamscore.a` ([core-mixed.md](https://github.com/Scouren/VerA/blob/main/docs/core-mixed.md)) |
 | `--shape=FILE` | `core` | a straight-line kernel for the cards of this file |
 | `--gpu=TARGET[:CPU],...` | `shared`, `lib` | put images for graphics cards into the library (VA0906 names a module that cannot have one) |
 

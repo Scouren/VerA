@@ -28,8 +28,8 @@ installs the latest release below your home directory, with the LLVM it needs. O
     sudo dnf install ./vera-0.30.3-1.x86_64.rpm           # Fedora
     sudo pacman -U ./vera-0.30.3-1-x86_64.pkg.tar.zst     # Arch
 
-With Nix, `nix profile add github:Scouren/VerA` builds and installs it. A C compiler (`cc`) links the programs and libraries that VerA makes;
-`vera --run`, `--emit=core`, `--emit=rtlil` and `--emit=lib` do without.
+With Nix, `nix profile add github:Scouren/VerA` builds and installs it. An installed release needs nothing else to run designs and to make
+libraries of them (`--emit=osdi`, `--emit=shared`); programs (`--emit=exe`) are linked by a C compiler (`cc`).
 
 **From source** it takes GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and lld are used when they are
 there. Python 3 runs the checks. `nix develop` has all of it.
@@ -245,6 +245,7 @@ Measured in December 2026 with LLVM 23 on two cores of a shared 2.1 GHz Xeon wit
 | [mixed.md](docs/mixed.md) | the split, connect modules, how the halves run together |
 | [digital.md](docs/digital.md) | elaboration, the event kernel, the static schedule, compiled Verilog |
 | [backend.md](docs/backend.md) | kernels, repeated cells, the math library, LLVM, the object cache, what was tried |
+| [core.md](docs/core.md), [core-mixed.md](docs/core-mixed.md) | devices and digital files for a simulator that reads LLVM IR |
 | [osdi.md](docs/osdi.md), [rtlil.md](docs/rtlil.md), [gpu/](docs/gpu/README.md) | the interfaces to other tools |
 | [vpi.md](docs/vpi.md), [protected.md](docs/protected.md) | VPI applications, encrypted sources |
 | [performance.md](docs/performance.md) | measurements and how to repeat them |

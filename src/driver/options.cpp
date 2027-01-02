@@ -108,6 +108,9 @@ std::string usageText() {
       "  --values               --emit=core: the operating-point values alone (`names`, `values`), an object of their "
       "own\n"
       "  --messages             --emit=core: what the source prints alone (`messages`, `say`), an object of its own\n"
+      "  --digital              --emit=core: the digital half of a mixed design alone, or a Verilog design (`digital`, "
+      "`open`, `turn`, `close`),\n"
+      "                         an object of its own that links with libvamscore.a\n"
       "  -o <file>              output file\n"
       "  --depfile=<file>       also a rule of make: the output and every file it was made of\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
@@ -311,6 +314,10 @@ constexpr Flag kFlags[] = {
     {"--messages",
      [](Options& o) {
        o.codegen.coreMessages = true;
+     }},
+    {"--digital",
+     [](Options& o) {
+       o.codegen.coreDigital = true;
      }},
     {"--verify-each",
      [](Options& o) {
@@ -700,10 +707,10 @@ Problem combinationProblem(const Options& o) {
   if (!o.runParams.empty() && !o.run && !emits) return "--param needs --run or --emit";
   if (!o.runTolerance.empty() && !o.run) return "--tolerance needs --run";
   if (!o.depfile.empty() && o.output.empty()) return "--depfile is a rule for the output: name it with -o";
-  if (o.codegen.coreValues || o.codegen.coreMessages) {
+  if (const int apart = o.codegen.coreValues + o.codegen.coreMessages + o.codegen.coreDigital) {
     if (o.emit != EmitKind::Core || !o.coreShape.empty())
-      return "--values and --messages belong to --emit=core without --shape";
-    if (o.codegen.coreValues && o.codegen.coreMessages) return "--values and --messages make an object each";
+      return "--values, --messages and --digital belong to --emit=core without --shape";
+    if (apart > 1) return "--values, --messages and --digital make an object each";
   }
   if (o.codegen.testbenchDevice && !o.coreShape.empty())
     return "--shape makes a kernel of a device that has no --testbench-device";

@@ -1,6 +1,7 @@
 // driver/: option parsing, language selection, exit codes, threads, incremental sessions.
 #include "helpers.h"
 
+#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -241,6 +242,52 @@ endmodule
   }
   CHECK_EQ(out, wanted);
   std::filesystem::remove(at), std::filesystem::remove(state);
+}
+
+// Where the run-time libraries have beside them what a C compiler adds to a link, as in a release, lld links a library alone.
+TEST(a_library_needs_no_c_compiler) {
+  namespace fs = std::filesystem;
+  if (findLld().empty()) return;
+  const fs::path dir = fs::temp_directory_path() / ("vera_nocc_" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  for (const auto& entry : fs::directory_iterator(fs::read_symlink("/proc/self/exe").parent_path()))
+    if (entry.path().extension() == ".a" || entry.path().filename() == "lto")
+      fs::create_symlink(entry.path(), dir / entry.path().filename());
+  for (const std::string file : {"crtbeginS.o", "crtendS.o", "libstdc++.a", "libgcc.a", "libgcc_eh.a"}) {
+    std::string at;
+    if (FILE* p = popen(("cc -print-file-name=" + file).c_str(), "r")) {
+      char text[4096];
+      at.assign(text, fread(text, 1, sizeof text, p));
+      pclose(p);
+    }
+    while (at.ends_with('\n')) at.pop_back();
+    if (!at.starts_with('/')) return;  // no GCC here
+    fs::create_symlink(at, dir / file);
+  }
+  setenv("PATH", "/nonexistent", 1);
+  unsetenv("VERA_RUNTIME_DIR");  // it would go before --runtime-dir
+  const std::string device = std::string(kPrelude) +
+                             "module m(a, c); inout a, c; electrical a, c; analog begin\n"
+                             "  I(a, c) <+ 1e-3 * absdelay(V(a, c), 1n); $strobe(\"%g\", V(a, c)); end endmodule\n";
+  const std::string counter = "module m(input c, output reg [7:0] q); always @(posedge c) q <= q + 1; endmodule\n";
+  const std::string library = (dir / "m.so").string(), runtime = "--runtime-dir=" + dir.string();
+  std::string out, err;
+  for (const auto& [emit, file, source, symbol] : {std::tuple{"--emit=osdi", "m.va", device, "OSDI_DESCRIPTORS"},
+                                                   {"--emit=shared", "m.va", device, "vams_models"},
+                                                   {"--emit=shared", "m.v", counter, "vams_models"}}) {
+    CHECK_EQ(run({emit, runtime, "--no-cache", "-o", library, file}, source, &out, &err), 0);
+    void* loaded = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!loaded) return ut::fail(__FILE__, __LINE__, err + dlerror());
+    CHECK(dlsym(loaded, symbol));
+    dlclose(loaded);  // and nothing of it is left for exit()
+    std::ifstream in(library, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(in), {}};
+    CHECK(bytes.contains("libc.so.6") && bytes.contains("libm.so.6") && !bytes.contains("libstdc++.so"));
+  }
+  fs::remove(dir / "crtendS.o");  // an installation without them: the C compiler's work, as ever
+  CHECK_EQ(run({"--emit=osdi", runtime, "--no-cache", "-o", library, "m.va"}, device, &out, &err), 1);
+  CHECK(err.contains("install a C compiler"));
+  fs::remove_all(dir);
 }
 
 // $finish ends the run within a time step, and a dump still shows that step (18.1). Logic that is evaluated for it alone runs to its end: not to

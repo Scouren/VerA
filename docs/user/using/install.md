@@ -2,13 +2,14 @@
 
 VerA runs on Linux, on x86-64 and on 64-bit ARM processors, with glibc 2.35 or
 later: Ubuntu 22.04, Debian 12, Fedora 36 and everything after them. A release
-brings the LLVM that `vera` uses, so nothing else has to be installed to check
-models, to run them (`vera --run`), and to write `--emit=core`, `--emit=rtlil`
-and `--emit=lib`.
+brings LLVM, its linker and the libraries that go into what VerA makes. So
+nothing else has to be installed to check models, to run them (`vera --run`),
+and to compile them to libraries for simulators (`--emit=osdi`,
+`--emit=shared`) or any other output but one:
 
-Programs and shared libraries (`--emit=exe`, `--emit=shared`, `--emit=osdi`)
-are linked by the system's C compiler, `cc`: the package `gcc` on Debian,
-Ubuntu, Fedora and Arch, or `clang`. A C++ compiler is not needed.
+Programs (`--emit=exe`) are linked by the system's C compiler, `cc`: the
+package `gcc` on Debian, Ubuntu, Fedora and Arch, or `clang`. A C++ compiler is
+not needed.
 
 On Windows, use WSL2; on macOS, a Linux container or virtual machine.
 
@@ -70,6 +71,9 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 build/vera --version
 ```
+
+A VerA built so links libraries with `cc` too, for it has GCC's own libraries
+not beside it.
 
 LLVM 23 (from [apt.llvm.org](https://apt.llvm.org)) makes faster code.
 `nix develop` has everything that is needed, and `./check.sh` runs the tests.

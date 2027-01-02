@@ -31,3 +31,4 @@ tests/run/limits_of_unknowns.va       a program limits each call for itself: exi
 lib:tests/run/limits_of_unknowns.va   as the program
 osdi:tests/run/limits_of_unknowns.va  as the program: the simulator limits each call
 plain:tests/run/limits_of_unknowns.va as the program
+turns:tests/run/digital_delays_pulses_and_checks.v  a run prints its warnings at its end, sorted by place; a digital file hands them over in the call in which they happen

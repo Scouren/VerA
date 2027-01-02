@@ -112,5 +112,7 @@ void renderCompilationDiagnostics(Compilation& c, const RenderOptions& render, b
 std::string statsReport(const Compilation& c);
 // Where a text output goes: the file of -o, else `out`. Returns the exit code, 0 or 2 (cannot write).
 int writeText(const Options& options, const std::string& text, std::string& out, std::string& err);
+int writeDependencies(const Options& options, const std::vector<const Compilation*>& units,
+                      std::string& err);  // --depfile
 
 }  // namespace vams

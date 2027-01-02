@@ -96,7 +96,7 @@ std::string inputsError(const Options& o) {
   if (!verilog && o.emit != EmitKind::None && !o.dump.empty())
     return "--emit writes an output; with --dump=" + o.dump + " it is for the program of a Verilog design (`" +
            o.inputs[0] + "` is not Verilog: leave --emit out)";
-  if (verilog && !o.depfile.empty())
+  if (verilog && !o.depfile.empty() && o.emit != EmitKind::Core)
     return "--depfile lists the files of an analog or mixed output; `" + o.inputs[0] + "` is Verilog";
   if (verilog && !o.runTolerance.empty())
     return "--tolerance controls the analog time step; `" + o.inputs[0] + "` is Verilog";
@@ -161,14 +161,16 @@ std::vector<std::unique_ptr<Compilation>> compileUnits(const Options& options, T
   return units;
 }
 
+}  // namespace
+
 // --depfile: `output: input include ...`, as `gcc -MD` writes it, in the order in which they were read.
-int writeDependencies(const Options& options, std::span<const std::unique_ptr<Compilation>> units, std::string& err) {
+int writeDependencies(const Options& options, const std::vector<const Compilation*>& units, std::string& err) {
   std::vector<std::string> files;
   auto add = [&](const std::string& path) {
     std::error_code ignored;  // (a text of VerA's own, a standard file say, stands in no directory)
     if (std::filesystem::exists(path, ignored) && !std::ranges::contains(files, path)) files.push_back(path);
   };
-  for (const auto& unit : units) {
+  for (const Compilation* unit : units) {
     for (uint32_t f = 0; f < unit->sm.fileCount(); ++f) add(unit->sm.path(FileId{f}));
     for (const std::string& path : unit->alsoRead) add(path);
   }
@@ -187,6 +189,14 @@ int writeDependencies(const Options& options, std::span<const std::unique_ptr<Co
   if (file) return 0;
   err += "vera: cannot write `" + options.depfile + "`\n";
   return 2;
+}
+
+namespace {
+int writeDependencies(const Options& options, const std::vector<std::unique_ptr<Compilation>>& units,
+                      std::string& err) {
+  std::vector<const Compilation*> all;
+  for (const auto& unit : units) all.push_back(unit.get());
+  return writeDependencies(options, all, err);
 }
 
 // Analog and mixed-signal inputs: checked, dumped, or compiled into the output.
@@ -240,8 +250,14 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       return 1;
     case EmitKind::Rtlil: return emitRtlil(options, out, err, stderrIsTerminal);
     case EmitKind::Core:
-      if (!verilog) break;
-      err += "error[VA0902]: a device from a Verilog design is not implemented yet: it has no digital half\n";
+      if (verilog == options.codegen.coreDigital)
+        return verilog ? buildDigitalCore(options, out, err, stderrIsTerminal)
+                       : compileAnalog(options, pool, out, err, stderrIsTerminal);
+      err +=
+          verilog
+              ? "error[VA0902]: a Verilog design has no analog device: --emit=core --digital makes its digital file\n"
+              : "error[VA0902]: the digital file of a Verilog-AMS design is not implemented yet (of a Verilog design "
+                "it is)\n";
       return 1;
     case EmitKind::None: {
       // Verilog and analog inputs of one check are checked apart; --dump of tokens or trees knows all languages.

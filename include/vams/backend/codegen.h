@@ -58,7 +58,7 @@ struct BackendServices {
   ThreadPool* threads = nullptr;               // null: this thread only
   LtoMode lto = LtoMode::Off;                  // Off also when the tools for it are missing
   std::unordered_set<std::string> ltoSymbols;  // the run-time library's functions that are worth it (Auto)
-  std::string lld;                             // the linker `cc -fuse-ld=lld` finds, or empty
+  std::string lld;                             // LLVM's linker (findLld), or empty
 };
 
 // --gpu=nvptx64|amdgcn[:processor]: a target of the GPU kernels (src/backend/gpu_kernel.cpp).
@@ -79,12 +79,13 @@ struct CodegenOptions {
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
   bool coreValues = false;      // --values: of a device of --emit=core the operating-point values alone
   bool coreMessages = false;    // --messages: ... what its source prints
+  bool coreDigital = false;     // --digital: ... its digital half, or a Verilog design
   uint64_t coreSource = 0;      // of the files it is made of, as they stand: the same for a device and its values
   bool vectorMath = true;       // --no-vector-math: math functions once per lane in vector code (the same results)
   bool freezeParams = false;    // --freeze-params
   unsigned units = 0;           // --codegen-units: 0 = 16 (fixed, so the output does not depend on -j)
   std::vector<GpuTarget> gpu;   // --gpu: with --emit=shared|lib, images in the library; alone, the image is the output
-  std::string linker = "cc";    // --linker: the driver used to link executables and shared libraries
+  std::string linker = "cc";    // --linker: the driver used to link, where lld does not do it alone (link.cpp)
   std::string archiver = "ar";  // --ar
   LtoMode lto = LtoMode::Auto;  // --lto
   BackendServices* services = nullptr;  // the driver's; null: no cache, one thread, no LTO

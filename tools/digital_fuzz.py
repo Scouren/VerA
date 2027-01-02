@@ -596,6 +596,17 @@ def compare(job):
         two = run([exe], VERA_DIG_THREADS="2")
         if a[:2] != two[:2]:
             return seed, "DIFFERS", differs(("--run", "program with 2 threads"), a, two) + note
+        if TURNS:
+            core, link = turns(vera)
+            c = run(core)
+            if "error[VA0902]" not in c[2]:
+                c = c if c[0] else run(link)
+                if c[0]:
+                    return seed, "build", c[2][-800:]
+                c = run(["./t"])
+                # Something outside may write into such a design, so its plan is another one than that of --run (11.4.2, as above).
+                if (a[0] != 0, a[1]) != (c[0] != 0, c[1]) and "// race" not in src and job[4:] != ("benches",):
+                    return seed, "DIFFERS", differs(("--run", "digital file"), a, c) + note
         ran = next((l for l in b[2].splitlines() if l.startswith("digital run:")), "")
         note += " | " + ran
         if " none:" not in note and "entered 0 times" in ran:
@@ -604,6 +615,14 @@ def compare(job):
 
 
 APPLICATION = None   # --vpi: tests/vpi/inputs/observe.c, built
+TURNS = []   # --turns: the compiler
+
+
+def turns(vera):
+    """The digital file of d.v, and the host that runs it as ./t."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    return ([vera, "-w", "--verify-each", "--emit=core", "--digital", "--name=design", "-o", "d.ll", "d.v"],
+            [*TURNS, "-O2", "-I", root + "/runtime", "-o", "t", root + "/tests/host/turn_run.c", "d.ll", os.path.dirname(vera) + "/libvamscore.a", "-lm"])
 REASONS = (7, 5, 6, 9, 30, 31)   # cbReadOnlySynch, cbAtStartOfSimTime, cbReadWriteSynch, cbAfterDelay, cbNBASynch, cbAtEndOfSimTime
 
 
@@ -639,6 +658,9 @@ def modelled(job):
         sides = [("--run", [vera, "-w", "--verify-each", "--run", "d.v"], {}), ("event queue", [vera, "-w", "--run", "d.v"], {"VERA_DIG_PLAN": "0"})]
         if programs:
             sides += [("build", [vera, "-w", "--verify-each", "--emit=exe", "-o", "d", "d.v"], None), ("program", ["./d"], {}), ("program with 2 threads", ["./d"], {"VERA_DIG_THREADS": "2"})]
+        if TURNS:
+            core, link = turns(vera)
+            sides += [("build", core, None), ("build", link, None), ("digital file", ["./t"], {})]
         for name, cmd, env in sides:
             status, out, err = run_in(t, 300, cmd, env or {})
             why = err[:400] if status else "" if env is None else judge(out)
@@ -663,9 +685,10 @@ def main():
     ap.add_argument("--dump", action="store_true", help="every bench writes a value change dump, which is compared too")
     ap.add_argument("--save", action="store_true", help="the state of every run is saved, and others go on from there")
     ap.add_argument("--holds", action="store_true", help="with --save: forces and procedural assignments that end, on variables and nets of the design")
+    ap.add_argument("--turns", metavar="CC", default="", help="also the digital file of --emit=core, called by tests/host/turn_run.c: CC compiles both, `clang` or `zig cc`")
     a = ap.parse_args()
-    global DUMP, SAVE, HOLDS
-    DUMP, SAVE, HOLDS = a.dump, a.save, a.holds
+    global DUMP, SAVE, HOLDS, TURNS
+    DUMP, SAVE, HOLDS, TURNS = a.dump, a.save, a.holds, a.turns.split()
     if a.vpi:
         global APPLICATION
         root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

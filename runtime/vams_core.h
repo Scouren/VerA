@@ -215,6 +215,60 @@ typedef uint32_t vams_core_evaluate(
  * densities stand; on a stretch with a density of 0 at one end a VAMS_CORE_TABLE_LOG goes in a straight line, too. */
 typedef uint32_t vams_core_noise_knots(const double* card, uint32_t generator, double* pairs);
 
+/* The digital half of a mixed design, or a Verilog design (--digital, an object of its own; docs/core-mixed.md says what each call
+ * promises). Its names are vera_v16_<name>__digital (the record), __open, __turn and __close, and it links with libvamscore.a. */
+#define VAMS_CORE_DIGITAL_VERSION 16u
+#define VAMS_CORE_DIGITAL_SYMBOL(model, entry) vera_v16_##model##__##entry
+/* what an entry of `in` and `out` is */
+enum {
+  VAMS_CORE_TURN_NUMBER = 0,
+  VAMS_CORE_TURN_BIT = 1, /* 0, 1, 2 for z, 3 for x */
+  VAMS_CORE_TURN_VALUE =
+      2, /* up to 32 bits of a vector as a signed number, those its name has: 1 where the bit is 1 or x ... */
+  VAMS_CORE_TURN_UNKNOWN = 3 /* ... and 1 where it is x or z */
+};
+/* vams_core_turn.flags */
+enum {
+  VAMS_CORE_TURN_CHANGED =
+      1, /* solve this time again with `out`, accept from the state before the point, and call again */
+  VAMS_CORE_TURN_KEEP = 2, /* ... but the states `kept` go on from this round */
+  VAMS_CORE_TURN_FINISH = 4,
+  VAMS_CORE_TURN_STOP = 8,
+  VAMS_CORE_TURN_FAILED = 16
+};
+/* A record of vams_core_turn.text: one of these, how many bytes follow (both uint32_t, at any address), and the bytes. */
+enum { VAMS_CORE_TURN_PRINTED = 0, VAMS_CORE_TURN_TOLD = 1 /* an error or a warning of the run */ };
+typedef struct vams_core_digital {
+  uint32_t version, bytes;
+  double tick; /* seconds */
+  uint32_t in_count, out_count;
+  const char *const *in_names, *const *out_names;
+  const uint8_t *in_kinds, *out_kinds;
+  const uint32_t* in_states;  /* of a mixed design: in[k] is this state of the device after `accept`; null: pins */
+  const uint32_t* out_fields; /* ... out[k] goes into this field */
+  uint32_t kept_count, carried_count;
+  const uint32_t *kept, *carried; /* states of the device */
+  uint32_t no_value;       /* the state that is 1 after an `accept` whose solution used x or z, or VAMS_CORE_NO_STATE */
+  uint32_t instance_bytes; /* roughly */
+  const void* program;     /* the library's: the design, */
+  const uint32_t* places;  /* and of each pin, those of `in` first, its declaration and its bit */
+} vams_core_digital;
+typedef struct vams_core_turn {
+  double time; /* of the accepted point, seconds */
+  const double* in;
+  double* out;
+  double next; /* when something digital happens next; infinity: nothing will */
+  uint32_t flags;
+  uint32_t text_bytes;
+  const char* text; /* records, until the next call for this instance */
+} vams_core_turn;
+typedef void* vams_core_open(const char* path); /* null: no memory */
+typedef void vams_core_turns(void* instance, vams_core_turn* turn);
+typedef void vams_core_close(void* instance);
+/* What these three do for the record `digital` (libvamscore.a). */
+void* vams_turn_open(const vams_core_digital* digital, const char* path);
+void vams_turn(void* instance, vams_core_turn* turn);
+void vams_turn_close(void* instance);
 #ifdef __cplusplus
 }
 #endif

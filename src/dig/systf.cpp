@@ -59,7 +59,7 @@ uint32_t Kernel::fdArg(uint32_t expr) {
 // to hand control to: `$stop` ends it like `$finish`. Table 17-12: with a level other than 0 the
 // simulation time and the location, on standard error.
 void Kernel::endRun(int32_t level, bool stop, uint32_t scope) {
-  finished = true;
+  finished = stop ? 2 : 1;
   if (stop && vpiOn) vpiStopped();
   if (vamsFormats || level == 0) return;
   char t[64];

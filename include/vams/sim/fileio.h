@@ -37,6 +37,7 @@ class FileTable {
   static constexpr int kEof = -1;
 
   std::function<void(std::string_view)> toStdout;  // channel 0 / descriptor 1
+  std::function<void(std::string_view)> toStderr;  // descriptor 2; empty: the process's
   // where relative names are looked up (reads also beside the source)
   std::string workDir, sourceDir;
 

@@ -74,6 +74,9 @@ class EventQueue {
   uint64_t now() const { return now_; }
   bool empty() const { return !near_.any() && heap_.empty(); }
   void stop() { stopped_ = true; }
+  // The time step that runs stands still, as it is, and the next `runUntil` goes on there.
+  void pause() { stopped_ = paused_ = true; }
+  bool paused() const { return paused_; }
   bool stopped() const { return stopped_; }
 
   bool nextTime(uint64_t& t) const {
@@ -160,6 +163,7 @@ class EventQueue {
   }
   template <class Client>
   void runUntil(Client& client, uint64_t horizon) {
+    if (std::exchange(paused_, false)) stopped_ = false;
     uint64_t t;
     Slot* s;
     while (!stopped_ && front(t, s) && t <= horizon) {
@@ -168,6 +172,10 @@ class EventQueue {
       do {
         runActive(client, s->region[kActive]);
       } while (!stopped_ && (nextRegion(client, *s) || !s->done()));
+      if (paused_) [[unlikely]] {
+        running_ = nullptr;
+        return;
+      }
       end(*s);  // (also when stopped)
     }
   }
@@ -397,7 +405,7 @@ class EventQueue {
   unsigned shift_ = 64;
   uint64_t now_ = 0;
   Slot* running_ = nullptr;
-  bool stopped_ = false;
+  bool stopped_ = false, paused_ = false;
 };
 
 }  // namespace vams::dig

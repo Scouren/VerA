@@ -12,4 +12,18 @@ What in this repository follows somebody else's text:
 * include/vams/vpi/vpi_user.h has the names and numbers of IEEE 1364-2005 Annex G and of the Verilog-AMS LRM 2023, clauses 11 and 12.
 * stdlib/ has the natures, disciplines, constants and primitives that the Verilog-AMS LRM 2023 names in its Annexes D and E.
 
+What a release carries beside VerA, with the licence of each in share/doc/vera/bundled:
+
+* lib/vera/llvm: LLVM and its linker, and the libraries that they use.
+* lib/vera/libstdc++.a, libgcc.a, libgcc_eh.a, crtbeginS.o and crtendS.o: parts of GCC 13, GNU General Public License 3 or later with
+  the GCC Runtime Library Exception 3.1, unchanged from Ubuntu's toolchain test builds, where their source is:
+  https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test. VerA links what it needs of them into the libraries and programs that
+  it makes. The exception allows that under any terms.
+
 docs/conformance lists files of the VAMS Conformance Suite (https://github.com/OpenFAT/VAMS-Conformance-Suite) by name, with our results.
+
+What is not in this repository and in what is built of it:
+
+* libvamscore.a, and every program and library that VerA links, has parts of libstdc++ and libgcc in it. Free Software Foundation, GNU General Public
+  License version 3 with the GCC Runtime Library Exception 3.1, which lets them be passed on in such a combination under the terms of the
+  rest: https://gcc.gnu.org/onlinedocs/libstdc++/manual/license.html

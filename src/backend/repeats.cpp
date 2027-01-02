@@ -20,6 +20,8 @@
 namespace vams::be {
 namespace {
 
+using bits::is;
+
 struct Piece {
   LLVMValueRef value;  // a zext
   int low, width;      // where its bits lie
@@ -27,6 +29,9 @@ struct Piece {
 };
 using Word = std::vector<Piece>;  // side by side; empty: anything else
 
+bool isLogic(LLVMValueRef v) {
+  return is(v, LLVMAnd) || is(v, LLVMOr) || is(v, LLVMXor);
+}
 LLVMTypeRef elementOf(LLVMTypeRef t) {
   return LLVMGetTypeKind(t) == LLVMVectorTypeKind ? LLVMGetElementType(t) : t;
 }
@@ -128,6 +133,35 @@ class Repeats {
 };
 
 }  // namespace
+
+size_t freezeDeepBits(LLVMModuleRef mod) {
+  constexpr unsigned kLevels = 3, kReaders = 3;
+  LLVMBuilderRef b = LLVMCreateBuilderInContext(LLVMGetModuleContext(mod));
+  size_t frozen = 0;
+  std::unordered_map<LLVMValueRef, unsigned> levels;  // of such logic below and with it
+  for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f)) {
+    levels.clear();
+    for (LLVMBasicBlockRef block = LLVMGetFirstBasicBlock(f); block; block = LLVMGetNextBasicBlock(block))
+      for (LLVMValueRef v = LLVMGetFirstInstruction(block); v; v = LLVMGetNextInstruction(v)) {
+        if (!isLogic(v) || is(v, LLVMXor) || LLVMGetIntTypeWidth(elementOf(LLVMTypeOf(v))) != 1) continue;
+        unsigned most = 0;
+        for (unsigned i : {0u, 1u})
+          if (const auto it = levels.find(LLVMGetOperand(v, i)); it != levels.end()) most = std::max(most, it->second);
+        levels[v] = most + 1;
+        if (most + 1 < kLevels) continue;
+        unsigned readers = 0;
+        for (LLVMUseRef u = LLVMGetFirstUse(v); u; u = LLVMGetNextUse(u)) readers += isLogic(LLVMGetUser(u));
+        if (readers < kReaders) continue;
+        LLVMPositionBuilderBefore(b, LLVMGetNextInstruction(v));
+        LLVMValueRef still = LLVMBuildFreeze(b, v, "");
+        LLVMReplaceAllUsesWith(v, still);
+        LLVMSetOperand(still, 0, v);
+        ++frozen;
+      }
+  }
+  LLVMDisposeBuilder(b);
+  return frozen;
+}
 
 size_t freezeRepeats(LLVMModuleRef mod) {
   Repeats r(mod);

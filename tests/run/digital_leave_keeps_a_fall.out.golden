@@ -1,0 +1,3 @@
+beats 320, load 105: good
+--- diagnostics ---
+$finish in digital_leave_keeps_a_fall at time 6400 (time unit 1ns)

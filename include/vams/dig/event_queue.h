@@ -32,6 +32,7 @@ class EventQueue {
   void schedule(uint64_t time, const Event& ev, sim::Region r = sim::Region::Active) { list(time, r).push() = ev; }
 
   // The events of a region, in the order in which they run.
+  static inline bool tight = false;  // for tests: a list is always full, and moves with every event (VERA_DIG_SHAKE)
   struct List {
     Event* items = nullptr;
     uint32_t head = 0, size = 0, capacity = 0;  // [head, size) are still to run
@@ -60,7 +61,7 @@ class EventQueue {
         size -= std::exchange(head, 0);
         return;
       }
-      capacity = std::max<uint32_t>(16, capacity * 2);
+      capacity = tight ? capacity + 1 : std::max<uint32_t>(16, capacity * 2);
       Event* const more = new Event[capacity];
       std::copy(items, items + size, more);
       delete[] std::exchange(items, more);

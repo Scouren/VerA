@@ -10,6 +10,7 @@ are bits or expressions (of a ripple counter, too), a memory that two clocks wri
 executed, late, or from the start. Nothing races (but for `// race`: the order of the text is ours): `--run`, the event queue alone and the program print the same, and dump the same.
 """
 import random
+import re
 import sys
 
 
@@ -380,7 +381,7 @@ class Design:
         t += ["module top;", "  reg clk, rst; reg [63:0] s; reg [7:0] cfg; reg [31:0] sum; wire [31:0] q; integer i;", "  reg ck2; dut u(clk, rst, ck2, s, cfg, q);", "  initial begin ck2 = 0; #%d; forever #%d ck2 = ~ck2; end" % (r.choice([0, 1, 5]), r.choice([5, 5, 7, 3]))]
         t.append("  always @(posedge clk) if (rst) s <= 64'h%x; else s <= {s[62:0], s[63] ^ s[62] ^ s[60] ^ s[59]};" % (r.getrandbits(64) | 1))
         t += ["  initial begin", f"    {dump if dump != 'late' else ''}clk = 0; rst = 1; cfg = 3; sum = 0;", "    repeat (3) begin #5 clk = 1; #5 clk = 0; end", "    #1 rst = 0; #1 $display(\"%0t %h\", $time, q);"]
-        held = {}
+        held, follows = {}, False
         for _ in range(r.randrange(2, 6)):
             k = r.random()
             if k < 0.25 and self.held:
@@ -389,6 +390,8 @@ class Design:
                 what = r.choice(["0", "1", "~0", "1'bx"] + ["cfg", "s[7:0]"] * (not self.listed))   # (@(cfg) and a `force` of cfg would both look at once)
                 t.append(f"    force u.{n}{bit} = {what}; #{r.choice([1, 2, 7])} $display(\"f %0t %h %h\", $time, q, u.{n});")
                 held[n + bit] = 1
+                # Its value follows that variable, an edge of which wakes a block that may read what is forced: who comes first is open (11.4.2).
+                follows = follows or what in ("cfg", "s[7:0]") and any(re.search(r"edge \(*(clk & )?%s\[" % what.split("[")[0], b) for b in self.body)
             elif k < 0.5 and held:
                 n = r.choice(sorted(held))
                 del held[n]
@@ -407,7 +410,7 @@ class Design:
             a, b = r.choice([(f"#{half}", f"#{half}")] * 5 + [(f"#{half - 1} cfg = cfg + 1; #1", f"#{half}"), (f"#{half}", f"#1 cfg = s[7:0]; #{half - 1}"), (f"#{half}", f"#1 sum = sum ^ q; #1 sum = sum + q; #{half - 2 or 1}")])
             t.append(f"    for (i = 0; i < {r.choice([2, 9, 30, 80])}; i = i + 1) begin {a} clk = 1; {b} clk = 0; {look} end")
             t.append(f"    #{r.choice([1, 1, 4, 20])} $display(\"%0t %h %h\", $time, q, sum);")
-        t += ["    $finish;", "  end", "endmodule"] + ["// race: a block reads what another one writes with `=`"] * self.race
+        t += ["    $finish;", "  end", "endmodule"] + ["// race: a block reads what another one writes with `=`"] * self.race + ["// race: a `force` follows a variable whose edge wakes a block"] * follows
         return "\n".join(t) + "\n"
 
 

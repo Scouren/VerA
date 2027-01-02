@@ -57,15 +57,15 @@ OrderOptions orderOptions(const CodegenOptions& o) {
 }
 
 // The passes over generated code, and what LLVM leaves undone in it: that needs the code as LLVM's first passes leave it. They are those that its
-// pipeline begins with, in its order, so that they find little to do the second time. `digital`: the words that freezeRepeats looks for are in
-// Verilog designs alone; models get the code they had without it.
+// pipeline begins with, in its order, so that they find little to do the second time. `digital`: what freezeRepeats and freezeDeepBits look for is
+// in Verilog designs alone; models get the code they had without them.
 std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm, bool digital) {
   std::string error;
   unsigned major = 0, minor = 0, patch = 0;
   LLVMGetVersion(&major, &minor, &patch);
-  const bool parity = hasParity(mod), bits = hasBits(mod), repeats = digital && loopsOnRepeats(major);
-  if (parity || bits || repeats) error = runPasses(mod, "function(simplifycfg,sroa,early-cse)", tm);
-  if (error.empty() && repeats) freezeRepeats(mod);
+  const bool parity = hasParity(mod), bits = hasBits(mod);
+  if (parity || bits || digital) error = runPasses(mod, "function(simplifycfg,sroa,early-cse)", tm);
+  if (error.empty() && digital && loopsOnRepeats(major)) freezeRepeats(mod);
   if (error.empty() && (parity || bits)) {
     error = runPasses(mod, "function(instcombine<no-verify-fixpoint>,simplifycfg)", tm);
     if (error.empty() && parity) foldParity(mod);
@@ -74,6 +74,7 @@ std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetM
     if (error.empty()) error = invalidity(mod, "the LLVM IR of rewritten bits");
 #endif
   }
+  if (error.empty() && digital) freezeDeepBits(mod);
   if (error.empty()) error = runPasses(mod, pipeline.c_str(), tm);
   if (error.empty()) foldParity(mod);
   return error;

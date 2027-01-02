@@ -574,12 +574,8 @@ void Kernel::keepForLogic(uint32_t obj, uint32_t elem) {
   if (cycle.dry) return void(cycle.dryWrites.push_back({staticSlot_[obj] + elem, vals[staticSlot_[obj] + elem]}));
   if (cycle.touching || !plan.goesBy(obj)) return;
   const uint32_t slot = staticSlot_[obj] + elem;
-  for (const CycleRun::Before& b : cycle.before)
-    if (b.slot == slot) {
-      if (plan.names(obj)) leaveAll();
-      return;
-    }
-  cycle.before.push_back({obj, elem, slot, vals[slot]});
+  if (!cycle.remembers(slot)) return cycle.remember(obj, elem, slot, vals[slot]);
+  if (plan.names(obj)) leaveAll();
 }
 
 // Something else is scheduled after what the running thread woke: events after all, in their order.
@@ -796,7 +792,7 @@ void Kernel::loopLeave() {
     if (!plan.goesBy(o)) continue;
     LogicVec was(objects[o].width);
     was.a()[0] = l.before[2 * i], was.b()[0] = l.before[2 * i + 1];
-    c.before.push_back({o, 0, staticSlot_[o], std::move(was)});
+    c.remember(o, 0, staticSlot_[o], std::move(was));
     sweep = true;
   }
   if (sweep) planRun.sweepQueued = true;

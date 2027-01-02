@@ -101,7 +101,7 @@ void Kernel::startCycles() {
   for (uint32_t i = 0; i < program->numComponents; ++i) own = own || program->components[i].edges;
   cycle.delay = plan.reach(own), cycle.mayEarly = !program->numLeads && cycle.delay != ~uint64_t(0);
   cycle.listed = !plan.naming.empty();
-  cycle.touched.assign(vals.size(), 0);
+  cycle.touched.assign(vals.size(), 0), cycle.beforeAt.assign(vals.size(), 0);
   cycle.derived.assign(objects.size(), 0);
   cycle.place.assign(objects.size(), {});
   for (uint32_t i = 0; i < program->numComponents; ++i) {

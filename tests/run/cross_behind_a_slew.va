@@ -1,0 +1,19 @@
+//@ args: --run
+// A level just below where a slew ends, 1 V after 1 ns, in a step of 11 ns: what lies behind the level is flat, and a straight line from
+// the start of the step to its end finds the level ever later than it is. It is at 1.97, 1.999 and 1.9999 ns.
+`include "disciplines.vams"
+module cross_behind_a_slew;
+  electrical a; integer n;
+  analog begin
+    @(initial_step) n = 0;
+    V(a) <+ slew($abstime > 1n ? 1.0 : 0.0, 1e9, -1e9);
+    @(cross(V(a) - 0.97, 1, 1e-15, 1e-6)) begin n = n + 1; $strobe("0.97 V at %.5f ns", $abstime * 1e9); end
+    @(above(V(a) - 0.999, 1e-15, 1e-6)) begin n = n + 1; $strobe("0.999 V at %.5f ns", $abstime * 1e9); end
+    @(cross(V(a) - 0.9999, 0, 1e-15, 1e-6)) begin n = n + 1; $strobe("0.9999 V at %.5f ns", $abstime * 1e9); end
+    @(final_step) $strobe("%0d events", n);
+  end
+endmodule
+//! analysis tran
+//! print none
+//! time 0, 1n, 1.0001n, 12n
+//! solve

@@ -15,6 +15,8 @@
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current): `vera --run`
   and programs, in releases too.
+- The time of a `cross` or `above` with tolerances of its own, in a step in which the value stands still behind the level (a `slew` or a clamp that ends there): a mixed-signal design took it
+  nanoseconds too late without a word, an analog one ended with an error. `vera --run` and programs, in releases too.
 - A device of `--emit=core` with an array that it reads or writes at a computed index could not be compiled by another LLVM than VerA's own (LLVM 22, `zig cc`): a name that LLVM writes in another way since
   then. In releases too.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state, a text or what `watch` says (`if (analysis("tran")) $bound_step(1n);`)

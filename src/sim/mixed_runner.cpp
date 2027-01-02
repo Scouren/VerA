@@ -402,7 +402,8 @@ struct Mixed : RunnerCore {
     if (controlled()) return acceptControlled(t);
     const double base = prev ? *prev : t;
     if (!attempt(t)) return false;
-    for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
+    StepCut shorter;
+    for (int cut = 0; cut < StepCut::kMost && accInfo.dt > 0; ++cut) {
       double at = result.retryAt;
       if (!std::isfinite(at)) break;
       if (!(at > base && at < *acc)) {
@@ -411,7 +412,7 @@ struct Mixed : RunnerCore {
         status = kRunFailed;
         return false;
       }
-      if (!attempt(at)) return false;
+      if (!attempt(shorter.at(base, *acc, at))) return false;
     }
     publishProbes(*acc);
     return true;
@@ -428,6 +429,7 @@ struct Mixed : RunnerCore {
       clearFlags();
       if (!startAfresh(to, trial)) return false;
     }
+    StepCut shorter;
     for (int cuts = 0;;) {
       const double end = std::isfinite(event) ? event : control.propose(lastTime, nextStop(t), nextBound);
       tooLong = false;
@@ -436,13 +438,13 @@ struct Mixed : RunnerCore {
         continue;
       }
       // (A point that cannot be told from the last one any more is where the event is.)
-      if (const double at = result.retryAt; at > lastTime && at < *acc && ++cuts <= 16) {
-        event = at;
+      if (const double at = result.retryAt; at > lastTime && at < *acc && ++cuts <= StepCut::kMost) {
+        event = shorter.at(lastTime, *acc, at);
         continue;
       }
       if (control.judge()) break;
       dropPoint();
-      cuts = 0;
+      cuts = 0, shorter = {};
     }
     publishProbes(*acc);
     return true;

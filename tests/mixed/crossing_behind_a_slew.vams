@@ -1,0 +1,20 @@
+//@ args: --run
+// A level just below where a slew ends: V(b) leaves -1.4466 V at 1 ns with 1.4288 V/ns and ends at 0.028 V. It is at 0.0116 V at
+// 1 + 1.4582 / 1.4288 = 2.0206 ns, in a step of 8 ns in which most of the way is flat.
+// rounds: 9e-9 9e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module crossing_behind_a_slew;
+  electrical b; reg up = 0; integer m = 0, k;
+  always @(cross(V(b) - 0.0116, 0, 1e-17, 1e-12)) begin m = m + 1; $display("digital %0d at %.3f", m, $realtime); end
+  initial #1 up = 1;
+  initial #8 $display("digital %0d analog %0d V %.4f", m, k, V(b));
+  analog begin
+    @(initial_step) k = 0;
+    V(b) <+ slew(up ? 0.028 : -1.4466, 1.4288e9, -0.3252e9);
+    @(cross(V(b) - 0.0116, 0, 1e-17, 1e-12)) k = k + 1;
+  end
+endmodule
+//! print none
+//! time 0, 10p, 9n
+//! solve

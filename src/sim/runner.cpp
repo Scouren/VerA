@@ -121,14 +121,15 @@ struct Runner : RunnerCore {
 
   DeviceResult result;  // of the point in work
   PointInfo lastPoint;  // the last accepted one, for limitChecks
-  static constexpr int kMaxCuts = 16;
+  static constexpr int kMaxCuts = 16;  // that an application asks for
 
   // On the way to a point of the grid: the points that were dropped, solved again once the earlier ones are accepted.
   struct Way {
     const PointInfo& to;
     bool grid, controlled;  // a step in time; under step control
-    double goal[kMaxCuts + 1];
+    double goal[StepCut::kMost + 1];
     int depth = 0, cuts = 0;  // cuts: dropped points since the last step that had none
+    StepCut shorter = {};
   };
   PointInfo nextPoint(const Way& way) {
     PointInfo pi = way.to;
@@ -165,12 +166,13 @@ struct Runner : RunnerCore {
       if (verdict == 1 && pi.dt > 0.0) r.retryAt = lastTime + 0.5 * (pi.time - lastTime);
     }
     if (const double at = r.retryAt; pi.dt > 0.0 && std::isfinite(at)) {
-      const bool inside = at > lastTime && at < pi.time && way.cuts < kMaxCuts;
+      const bool inside = at > lastTime && at < pi.time && way.cuts < StepCut::kMost;
       if (inside) {
+        const double end = way.shorter.at(lastTime, pi.time, at);
         if (tb.print == TbPrint::Residual)
-          out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(at) + " ---\n";
+          out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(end) + " ---\n";
         ++way.cuts;
-        (way.controlled ? event : way.goal[++way.depth]) = at;
+        (way.controlled ? event : way.goal[++way.depth]) = end;
         return Verdict::Drop;
       }
       if (!way.controlled) {
@@ -185,7 +187,7 @@ struct Runner : RunnerCore {
     reset = readSolution();
     if (!way.controlled || control.judge()) return Verdict::Keep;
     dropPoint();
-    way.cuts = 0;
+    way.cuts = 0, way.shorter = {};
     return Verdict::Drop;
   }
 
@@ -248,6 +250,7 @@ struct Runner : RunnerCore {
       if (verdict == Verdict::Drop) continue;
       if (!keep(pi, way, reset)) return false;
       if (stopRun) return true;
+      way.shorter = {};
       if (way.controlled) {
         if (pi.time == to.time) return true;
         way.cuts = 0;

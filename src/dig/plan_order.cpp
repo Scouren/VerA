@@ -603,7 +603,10 @@ void Planner::groups() {
       else
         for (const Bits& w : assignWrites[un.id]) swept[w.obj] = u;
     }
-  for (int pass = 0; pass < 2; ++pass) {  // (the second: a divider behind a divider)
+  // Who writes a divider may be woken by another one itself: each pass settles one stage more, and there are no more stages than groups.
+  std::vector<uint32_t> was;
+  for (size_t stages = 0; stages < members.size() && was != turn; ++stages) {
+    was = turn;
     std::vector<uint32_t> written(k.objects.size(), kNone32);
     uint32_t place = 0;
     for (uint32_t g : turn)

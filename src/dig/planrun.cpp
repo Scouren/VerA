@@ -351,7 +351,9 @@ void Kernel::planEvent(const Event& ev) {
     case Event::Sweep: sweepEvent(); return;
     case Event::RunGroup: groupEvent(ev.a); return;
     case Event::Cycle:
+      cycle.hasTurn = true;
       if (!finished && ev.b == cycle.waits) cycleEvent();  // (else it is one that nobody waits for any more)
+      cycle.hasTurn = false;
       return;
     case Event::RunMember:
       --r.starting;

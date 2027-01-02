@@ -592,7 +592,7 @@ V FlowBody::ex(uint32_t id) {
         u = Or(u, v.u);
         pos += v.w;
       }
-      return V{a, b, w, u};
+      return V{joinedParts(x, a), b ? joinedParts(x, b) : nullptr, w, u};
     }
     case EOp::Repl: {
       V v = ex(e.b);
@@ -602,8 +602,9 @@ V FlowBody::ex(uint32_t id) {
         };
         return V{spread(v.a), spread(v.b), w, v.u};
       }
+      // By doubling: fewer steps, and LLVM comes back (joinedParts).
       V r = v;
-      while (r.w < w) r = concat(resized(v, std::min(v.w, w - r.w)), r);
+      while (r.w < w) r = concat(resized(r, std::min(r.w, w - r.w)), r);
       return r;
     }
     case EOp::Resize: return extended(ex(e.a), w, e.isSigned());

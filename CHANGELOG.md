@@ -12,6 +12,8 @@
   releases too. What the program printed was right, and so was the dump of `vera --run`.
 - A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
+- A compiled program could let a flip-flop that is a primitive (a cell of a library) take the data of behind the clock edge: beside clocked registers with `<= #1` and others without, where something
+  waits for the data and the reset comes from a register. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.
@@ -55,6 +57,7 @@
 - `--shared`: the device as a shared library instead of a text, in one run, with `--values` and `--messages` in the same file. Before, a simulator needed a compiler for LLVM IR on
   its users' machines. VerA compiles and links with what it brings along, and the library needs no other and no symbol of the process. Its processor has to be named
   (`--target-cpu=x86-64-v3`): without one there is an error, never this machine's without a word ([docs/core.md](docs/core.md#as-a-library)).
+- The text, the library and the rule of `--depfile` are written beside their place and renamed. Two runs that make the same file at once leave a whole one, and a full disk leaves the old one.
 - `--target-cpu` takes features behind the processor, `x86-64-v3,+avx512f,-fma`, for every output. A processor or a feature that LLVM does not know is an error: before, a wrong feature was left
   out with a warning, and a wrong processor ended the compiler in the middle.
 - The package `core` of the flake has the linker for it.
@@ -67,6 +70,8 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
+- `vera --emit=exe` did not come back from some designs that put one byte or half-word in several places of a word and combine it with itself shifted, as in
+  `(({b,b,b,b} << 20) ^ {b,b,b,b}) >> 27`, in releases too: a loop without end in LLVM, which no longer sees such words.
 - Designs with a value change dump compile faster, and many of their programs run faster: what the dump looks at is compiled once for equal instances, and a net is computed once, not again for
   every other net that hangs on it. 40 instances of a block of 60 lines and a net that is one of theirs, chosen at run time (`q[sel]`): 5 s for 85, and the program executes half the
   instructions. A mesh of 16 routers takes a quarter of what it took to compile.

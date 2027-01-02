@@ -548,7 +548,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         }
         pos += wp;
       }
-      return V{a, unk, need};
+      return V{joinedParts(x, a), unk ? joinedParts(x, unk) : nullptr, need};
     }
     case EOp::Repl: {
       V v = ex(e.b, std::min(k.exprs[e.b].width, need));
@@ -560,7 +560,7 @@ V Emitter::ex(uint32_t id, uint32_t need) {
         return need == 1 ? v : V{spread(v.a), spread(v.b), need};
       }
       V r = v;
-      while (r.w < need) r = concat(resized(v, std::min(v.w, need - r.w)), r);
+      while (r.w < need) r = concat(resized(r, std::min(r.w, need - r.w)), r);  // (as FlowBody::ex)
       return r;
     }
     case EOp::Resize: {

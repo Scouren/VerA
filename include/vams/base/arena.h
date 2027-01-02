@@ -130,9 +130,13 @@ class Arena {
   static constexpr size_t kKeptBytes = 16 * 1024 * 1024;  // reset() does not hold on to more than this
   void* allocateSlow(size_t n, size_t align) {
     size_t size = std::max(n + align + kGap, chunkSize_);
+    chunks_.push_back(nullptr);  // first: this may fail too, and then the chunk would be nobody's
     char* chunk = static_cast<char*>(std::malloc(size));
-    if (!chunk) outOfMemory();
-    chunks_.push_back(chunk);
+    if (!chunk) {
+      chunks_.pop_back();
+      allocationFailed();
+    }
+    chunks_.back() = chunk;
     cur_ = chunk;
     end_ = chunk + size;
     forbid(chunk, size);

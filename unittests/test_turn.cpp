@@ -34,7 +34,25 @@ TEST(a_c_host_drives_digital_files) {
        "  always @(negedge q) #3 sum <= sum ^ 8'h55;\nendmodule\n"},
       {"big",
        "module big(input clk, output reg q); reg [63:0] m [0:999999];\n"
-       "  initial begin q = 0; m[5] = 1; end always @(posedge clk) q <= ~q ^ m[5][1]; endmodule\n"}};
+       "  initial begin q = 0; m[5] = 1; end always @(posedge clk) q <= ~q ^ m[5][1]; endmodule\n"},
+      {"memory", R"(`timescale 1ns/1ps
+module memory(input clk, input [7:0] d, output reg q, output reg [7:0] sum);
+  reg [199:0] big; wire [199:0] b; reg [7:0] m [0:63]; integer i, n; event e;
+  assign b = big * 3 ^ {25{sum}};
+  function automatic integer fib(input integer k); fib = k < 2 ? k : fib(k - 1) + fib(k - 2); endfunction
+  task automatic say(input [199:0] v, input integer k); begin #1 $display("%m %0t %h %0d %s", $time, v, k, v[63:0]); end
+  endtask
+  initial begin q = 0; sum = 0; big = 200'hdeadbeef; n = 0; end
+  always @(posedge clk) begin
+    q <= ~q; sum <= sum + d; n = n + 1; big <= {big[190:0], big[199:191]} + b;
+    for (i = 0; i < 64; i = i + 1) m[i] <= #(i) sum + i;
+    fork say(big, fib(n + 5)); say(b, n); join
+    -> e; $strobe("strobe %b", big);
+  end
+  always @(e) $sformat(big[63:0], "%0d", m[n % 64]);
+  initial $monitor("monitor %0t %d", $time, sum);
+endmodule
+)"}};
   const fs::path dir = fs::temp_directory_path() / ("vera_turn_" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string objects;
@@ -88,6 +106,17 @@ TEST(a_c_host_drives_digital_files) {
       CHECK_EQ(run("'" + program + "'", text), 0);
       CHECK_EQ(text, std::string("2.5 1 an exception of the host: and the library's, beside it\n"));
     }
+
+  // Where memory ends, `open` says null and `turn` FAILED, whichever allocation it is, and `close` gives everything back.
+  CHECK_EQ(run("cc -std=c11 -O1 -Iruntime -o '" + program + "' tests/host/turn_memory.c '" +
+                   (dir / "memory.o").string() + "' '" + library.string() +
+                   "' -lm -Wl,--wrap=malloc,--wrap=realloc,--wrap=free,--wrap=posix_memalign,--wrap=aligned_alloc",
+               linker),
+           0);
+  CHECK_EQ(linker, std::string());
+  CHECK_EQ(run("'" + program + "' 100", text), 0);
+  CHECK(text.contains("open answered null, turn FAILED: both; whole 0, wrong 0, something left 0\n"));
+
   CHECK_EQ(run("nm --defined-only -g '" + library.string() +
                    "' | grep -vE '^$|:$| [TR] (vd_|vams_turn|_ZN4vams3dig10ProgramAbi)'",
                text),

@@ -429,6 +429,13 @@ constexpr bool wrongMaskedMerge(unsigned major) {
   return major < 23;
 }
 
+// A concatenation, its parts put together with `shl` and `or`, as LLVM can take it: behind a freeze if one value of eight bits or more
+// stands in it twice. Of `{b, b, b, b}` with itself shifted InstCombine (23.1) does not come back: it asks of an `or` of two such
+// parts whether it is another one rotated, clears the flag `disjoint` of that other one on the way, sets it again on its next
+// visit, and so on. Of random words of one value 9 in 2,500 hang, of two values 11 in 9,000; of 9,000 that are frozen none, nor of 9,000 that
+// are doubled (`x = x << 8 | x`).
+LLVMValueRef joinedParts(Unit& x, LLVMValueRef word);
+
 // Whether an opcode is a branch. Up to 22 there is one opcode, 2 (LLVMBr in the headers of the time); LLVM 23 has
 // an unconditional and a conditional one, 70 and 71, and the old name is gone from its headers. How many
 // successors a branch has tells the two kinds apart in every version.

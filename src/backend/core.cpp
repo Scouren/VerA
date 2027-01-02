@@ -1114,10 +1114,15 @@ std::string coreObject(const std::string& text, const TargetInfo& target, int op
                            &message)) {
     error = takeMessage(message);
   } else {
-    // What LLVM makes of a loop is no call of the C library (strlen, memcmp): there may be none.
+    // Of a loop LLVM makes no call of the C library but memset (kCoreMemory): there may be none. Without memcpy it makes no memmove
+    // either. Not "no-builtins": a loop that clears a few numbers, which memset is the name of in LLVM, would stay a loop.
     for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
-      LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
-                              LLVMCreateStringAttribute(context, "no-builtins", 11, "", 0));
+      for (const std::string_view none : {"memcpy", "memmove", "memcmp", "bcmp", "strlen", "wcslen"}) {
+        const std::string key = std::format("no-builtin-{}", none);
+        LLVMAddAttributeAtIndex(
+            f, LLVMAttributeFunctionIndex,
+            LLVMCreateStringAttribute(context, key.data(), static_cast<unsigned>(key.size()), "", 0));
+      }
     LLVMSetTarget(mod, target.triple.c_str());
     object = compileModuleObject(mod, target, optLevel, error);
   }

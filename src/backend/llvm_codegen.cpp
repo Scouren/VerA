@@ -9,6 +9,7 @@
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <set>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -72,6 +73,42 @@ const char* mathIntrinsic(Builtin b) {
 }  // namespace be
 
 using namespace be;
+
+// The same for two instructions that compute the same from the same places.
+static uint64_t textKey(LLVMValueRef v, unsigned depth) {
+  const uint64_t itself = reinterpret_cast<uintptr_t>(v);
+  if (!depth || !LLVMIsAInstruction(v) || LLVMIsAPHINode(v) || LLVMIsACallInst(v) || LLVMIsAAllocaInst(v))
+    return itself;
+  uint64_t key = LLVMGetInstructionOpcode(v);
+  for (int i = 0, n = LLVMGetNumOperands(v); i < n; ++i)
+    key = mix64(key ^ textKey(LLVMGetOperand(v, static_cast<unsigned>(i)), depth - 1));
+  return key;
+}
+
+LLVMValueRef be::joinedParts(Unit& x, LLVMValueRef word) {
+  std::vector<LLVMValueRef> todo{word};
+  std::set<uint64_t> seen;
+  while (!todo.empty()) {
+    LLVMValueRef v = todo.back();
+    todo.pop_back();
+    if (!LLVMIsAInstruction(v)) continue;
+    const LLVMOpcode op = LLVMGetInstructionOpcode(v);
+    const bool byConstant = LLVMGetNumOperands(v) == 2 && LLVMIsConstant(LLVMGetOperand(v, 1));
+    if (op == LLVMOr) {
+      todo.push_back(LLVMGetOperand(v, 1)), todo.push_back(LLVMGetOperand(v, 0));
+    } else if (op == LLVMZExt || (op == LLVMShl && byConstant)) {
+      todo.push_back(LLVMGetOperand(v, 0));
+    } else {
+      LLVMTypeRef t = LLVMTypeOf(v);
+      if (LLVMGetTypeKind(t) == LLVMVectorTypeKind) t = LLVMGetElementType(t);
+      LLVMValueRef mask = op == LLVMAnd && byConstant ? LLVMIsAConstantInt(LLVMGetOperand(v, 1)) : nullptr;
+      const bool narrow =
+          LLVMGetIntTypeWidth(t) < 8 || (mask && LLVMGetIntTypeWidth(t) <= 64 && LLVMConstIntGetZExtValue(mask) < 0xFF);
+      if (!narrow && !seen.insert(textKey(v, 8)).second) return LLVMBuildFreeze(x.b, word, "");
+    }
+  }
+  return word;
+}
 
 uint32_t contributionCount(const AmirModule& m) {
   uint32_t n = 0;

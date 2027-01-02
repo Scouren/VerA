@@ -743,7 +743,7 @@ Val Gen::ex(uint32_t id) {
         a = Or(a, v.a);
         b = Or(b, v.b);
       }
-      return Val{a, b};
+      return Val{joinedParts(x, a), joinedParts(x, b)};
     }
     case EOp::Resolve: {  // (as elab::ExprEval::evalVec)
       const LLVMValueRef all = cv(e.width >= 64 ? ~uint64_t(0) : (uint64_t(1) << e.width) - 1), zero = cv(0);
@@ -778,17 +778,11 @@ Val Gen::ex(uint32_t id) {
     }
     case EOp::Repl: {
       Val v = ex(e.b);
-      uint32_t wi = img.exprs[e.b].width;
-      LLVMValueRef a = cv(0), b = cv(0);
-      for (uint32_t k = 0; k < e.a; ++k) {
-        if (k) {
-          a = LLVMBuildShl(B(), a, cv(wi), "");
-          b = LLVMBuildShl(B(), b, cv(wi), "");
-        }
-        a = Or(a, v.a);
-        b = Or(b, v.b);
+      for (uint32_t have = img.exprs[e.b].width; have < e.width; have *= 2) {  // (as FlowBody::ex)
+        v.a = Or(v.a, LLVMBuildShl(B(), v.a, cv(have), ""));
+        v.b = Or(v.b, LLVMBuildShl(B(), v.b, cv(have), ""));
       }
-      return Val{a, b};
+      return Val{And(v.a, cv(maskOf(e.width))), And(v.b, cv(maskOf(e.width)))};
     }
     default: return fallback(id);
   }

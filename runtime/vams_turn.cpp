@@ -48,6 +48,7 @@ class Turn final : public KernelHalf {
     for (size_t n = 0; n < counted.size(); ++n) counted[n] = read(links().flags[n].sig);
     for (size_t n = 0; n < atEvent.size(); ++n) atEvent[n] = valueOf(links().inputs[n]);
     shown.assign(d.out_count, 0.0);
+    text.reserve(kRoom);
     look();
   }
 
@@ -71,6 +72,15 @@ class Turn final : public KernelHalf {
     }
     uint64_t next;
     t.next = !over && nextTime(next) ? secondsOf(next) : std::numeric_limits<double>::infinity();
+    t.text = text.data(), t.text_bytes = static_cast<uint32_t>(text.size());
+  }
+  static constexpr std::string_view kNoMemory = "error: there is no memory left for the digital half\n",
+                                    kFault = "error: the digital half has come to a fault of its own\n";
+  // An exception has ended the call. There may be no memory, but `text` has room for this record.
+  void fail(vams_core_turn& t, std::string_view why) noexcept {
+    append(VAMS_CORE_TURN_TOLD, why);
+    t.flags = over = VAMS_CORE_TURN_FAILED;
+    t.next = std::numeric_limits<double>::infinity();
     t.text = text.data(), t.text_bytes = static_cast<uint32_t>(text.size());
   }
 
@@ -308,8 +318,14 @@ class Turn final : public KernelHalf {
   // ---- text ----
   void record(uint32_t kind, std::string_view s) {
     if (s.empty()) return;
+    const size_t size = text.size() + kHead + s.size() + kRoom;
+    if (text.capacity() < size) text.reserve(size);  // a whole record or none, and always room for that of `fail`
+    append(kind, s);
+  }
+  static constexpr size_t kHead = 2 * sizeof(uint32_t), kRoom = kHead + std::max(kNoMemory.size(), kFault.size());
+  void append(uint32_t kind, std::string_view s) {
     const uint32_t head[2] = {kind, static_cast<uint32_t>(s.size())};
-    text.append(reinterpret_cast<const char*>(head), sizeof head);
+    text.append(reinterpret_cast<const char*>(head), kHead);
     text += s;
   }
   void tellDiagnostics() {
@@ -335,11 +351,15 @@ void* vams_turn_open(const vams_core_digital* digital, const char* path) try {
   std::unique_ptr<vams::dig::ProgramKernel> k(
       vams::dig::makeKernel(static_cast<const vams::dig::vd_program*>(digital->program)));
   return k ? new Turn(*digital, std::move(k), path) : nullptr;
-} catch (const std::bad_alloc&) {  // the caller may be in C
+} catch (...) {  // the caller may be in C
   return nullptr;
 }
-void vams_turn(void* instance, vams_core_turn* t) {
+void vams_turn(void* instance, vams_core_turn* t) try {
   static_cast<Turn*>(instance)->turn(*t);
+} catch (const std::bad_alloc&) {
+  static_cast<Turn*>(instance)->fail(*t, Turn::kNoMemory);
+} catch (...) {
+  static_cast<Turn*>(instance)->fail(*t, Turn::kFault);
 }
 void vams_turn_close(void* instance) {
   delete static_cast<Turn*>(instance);

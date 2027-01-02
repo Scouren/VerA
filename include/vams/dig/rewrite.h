@@ -844,5 +844,10 @@ struct Rewriter {
 
 // Primitives as processes and assignments (udp_plan.cpp); per gate: it is one no more.
 std::vector<uint8_t> lowerUdps(Kernel& k, Rewriter& w);
+// Whether a latch between flip-flops that are primitives (`clocked`) and a `<=` keeps them from becoming processes (src/dig/udp_latches.cpp).
+// `delayed`, `slow`: an assignment, a gate that gives its output later.
+bool latchesCloseLate(const Kernel& k, const Rewriter& w, const std::function<bool(const Gate&)>& clocked,
+                      const std::function<bool(const ContAssign&)>& delayed,
+                      const std::function<bool(const Gate&)>& slow);
 
 }  // namespace vams::dig

@@ -21,6 +21,8 @@
   value. In releases too; `vera --run` was right.
 - A compiled program never went on behind a `wait (...)` that names a register of the design itself (`wait (u.done);`, `wait (count == 5);`), not over a port or wire, where that register and others
   are written in different `always` blocks. In releases too; `vera --run` was right, and so were `@(...)` and a `wait` for a net.
+- A latch behind a flip-flop that is a primitive without a delay, which a register closes at the same clock edge (`always @* if (!en) l = p;`), held the output of before the edge; the cell gives the new one
+  while the latch is still open. `vera --run` and programs, in releases too. The cells of such a design stay primitives now, and it runs slower.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.

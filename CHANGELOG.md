@@ -28,6 +28,8 @@
 - A cell whose timing check is violated (`$setup`, `$hold`, `$setuphold`, `$recovery`, `$removal`, `$width`, `$period` with a notifier) kept a clean value: the violation was reported, and the output
   never became `x`, where the cell is a flip-flop or a latch without a delay of its own. `vera --run` and programs, in releases too. Whoever has timing violations in the log will see `x` now
   where there were clean values.
+- A compiled program could lose an edge of a clock that a register makes and a wire passes on (`wire ck = div;`), for all registers on it: where a thread of the bench writes one of them with `<=` at the
+  edge of the first clock. In releases too; `vera --run` was right.
 - A compiled program could lose a write of a clocked register, and do another twice, at an edge with both `<= #1` and `<=`, if exactly so many writes were due that a list had to make room.
 - A compiled program could give a register the data of the edge before: in a large design, whose data move within the `#d` of `<= #d` behind a clock edge, and which has a block that reads something its
   list leaves out. In releases too; `vera --run` was right.

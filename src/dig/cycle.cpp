@@ -543,7 +543,7 @@ void Kernel::takeCyclePlace(uint32_t first) {
 //      here (unhide). NOT KEPT for every block of the sweep that keeps its value (tests/run/digital_udp_readers.v with VERA_DIG_SHAKE=1).
 //   5. A variable of an `always @*` block that somebody else has written keeps that until the block runs again. NOT KEPT: sweepAnew computes
 //      it anew, and so do the kernels while the component is in.
-//   6. An edge of a clock that the design makes itself counts once: planRun.last.
+//   6. An edge of a clock that the design makes itself counts once: planRun.last. Over a net it may not have been found yet: here, at the end.
 //   7. Who stays takes the newer nets at his next edge: netLater (sweepEvent).
 //   8. A place in a list of events is counted from its head; the list may move with each push.
 //   9. The Cycle event that is left finds nobody who waits for it, and does nothing: cycleEvent.
@@ -569,6 +569,11 @@ void Kernel::leaveCycles(uint32_t i) {
     x.pending = false;
     x.pause();
   }
+  // A clock of the design's own over a net, which has moved since its edges were looked for: the sweeps here were silent.
+  for (uint32_t o = 0; o < objects.size(); ++o)
+    if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
+        planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0)))
+      notify(o, {}, false);
 }
 
 void Kernel::leaveAll() {
@@ -684,11 +689,6 @@ void Kernel::runPendingInCells(uint32_t i) {
   });
   for (size_t w = 0; w < dirty.size(); ++w) planRun.dirty[w] |= dirty[w];
   planRun.sweepDirty = planRun.sweepDirty || !dirty.empty();
-  for (uint32_t o = 0; o < objects.size();
-       ++o)  // a clock that a change still to be told of moved: the sweeps here were silent
-    if (plan.senses.begin(o) != plan.senses.end(o) && staticSlot_[o] != kNone32 &&
-        planRun.last[o] != static_cast<uint8_t>(vals[staticSlot_[o]].bit(0)))
-      notify(o, {}, false);
   for (const auto& [unit, was] : deaf)
     if (awaited(unit) != was) mark(unit);
 }

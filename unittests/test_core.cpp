@@ -1061,6 +1061,18 @@ TEST(a_core_device_knows_the_analysis) {
   CHECK_EQ(at(VAMS_ANALYSIS_TRAN, 0.0, 7.0), 5.0);
   CHECK_EQ(at(VAMS_ANALYSIS_AC, 1.0, 7.0), 100.0);
   CHECK_EQ(at(VAMS_ANALYSIS_NOISE, 0.0, 7.0), 100.0);
+  // A step that is bounded in one analysis alone.
+  Run paced("paced", R"(module paced(p, n); inout p, n; electrical p, n;
+    analog begin
+      if (analysis("tran")) $bound_step(1n);
+      I(p, n) <+ V(p, n);
+    end endmodule)");
+  if (!paced.at) return;
+  paced.begin();
+  paced.fields["$analysis"] = VAMS_ANALYSIS_TRAN;
+  CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), 1e-9);
+  paced.fields["$analysis"] = VAMS_ANALYSIS_AC;
+  CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), INFINITY);
   // Values to be shown are those of an operating point, and ask nobody.
   Core shown("shown", R"(module shown(p, n); inout p, n; electrical p, n; (* desc="current" *) real op_i;
     analog begin

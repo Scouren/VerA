@@ -10,8 +10,8 @@
 
 namespace vams {
 
-// Whether anything but the output variables hangs on the analysis: a current, a state, a text. (A model that computes values to be shown
-// under analysis("static") computes them at every point, and has no field for it.)
+// Whether anything but the output variables hangs on the analysis: a current, a state, a text, what `watch` says. (A model that computes
+// values to be shown under analysis("static") computes them at every point, and has no field for it.)
 static bool hangsOnAnalysis(const AmirModule& m) {
   const std::vector<ir::Inst>& insts = m.body.insts;
   std::vector<uint8_t> on(insts.size(), 0), memory(m.memory.size(), 0);
@@ -42,6 +42,7 @@ static bool hangsOnAnalysis(const AmirModule& m) {
         if (op == AOp::Phi)
           for (const uint32_t from : b.pred) is = is || (from != kNone32 && (chooses(from) || decided(from)));
         if (op == AOp::Store) {
+          if ((is || by) && m.core.asked(in.a)) return true;
           if ((is || by) && !std::exchange(memory[in.a], 1))
             more = true;  // (read by nothing else, it is one to be shown)
           continue;

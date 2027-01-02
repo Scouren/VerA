@@ -620,14 +620,12 @@ struct vd_program {
 };
 }
 
-// `run(v)` for view `view` and, before it, for those that it needs. `fresh(v)`: this one is still to be run, and not the
-// next time.
+// `run(v)` for the views that view `view` needs, each after what it needs itself. `fresh(v)`: this one is still to be run,
+// and not the next time.
 template <class Fresh, class Run>
-void eachView(const vd_component& c, uint32_t view, const Fresh& fresh, const Run& run) {
-  if (!fresh(view)) return;
-  if (c.needs)
-    for (uint32_t i = c.needs[view]; i < c.needs[view + 1]; ++i) eachView(c, c.needs[i], fresh, run);
-  run(view);
+void eachNeeded(const vd_component& c, uint32_t view, const Fresh& fresh, const Run& run) {
+  for (uint32_t i = c.needs[view]; i < c.needs[view + 1]; ++i)
+    if (const uint32_t v = c.needs[i]; fresh(v)) eachNeeded(c, v, fresh, run), run(v);
 }
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
@@ -1005,6 +1003,7 @@ struct Kernel : elab::ExprEval {
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
   static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
   void view(const CycleRun::Net& n);
+  [[gnu::noinline]] void viewBehind(const CycleRun::Net& n);  // ... and before them those that it needs
   uint32_t makeRecipe(uint32_t obj, uint32_t elem);
   void runRecipe(uint32_t number);
   // What the running thread woke, while nothing else is waiting: done when it stops, without events.

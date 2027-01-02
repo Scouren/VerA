@@ -74,16 +74,25 @@ Kernel::CycleRun::Cell Kernel::outPlace(const CycleRun::Net& n) const {
 }
 // The nets of the view that `n` is in, for its tile, as the state is now.
 void Kernel::view(const CycleRun::Net& n) {
-  if (cycle.viewed[n.viewed] == cycle.epoch) return;  // (so it is most times)
+  if (std::exchange(cycle.viewed[n.viewed], cycle.epoch) == cycle.epoch) return;
+  const vd_component& c = program->components[n.comp];
+  if (c.needs) return viewBehind(n);
+  const CycleRun::Component& x = cycle.comps[n.comp];
+  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes,
+                                              cycle.uniforms, 1, 1, 0);
+}
+// ... of a `flow`, which has one tile: what it needs first.
+void Kernel::viewBehind(const CycleRun::Net& n) {
   const vd_component& c = program->components[n.comp];
   const CycleRun::Component& x = cycle.comps[n.comp];
   const uint32_t number = c.fields[n.field].depth;
-  eachView(
+  auto run = [&](uint32_t v) {
+    c.views[v][x.unknown](cycle.state + x.at, cycle.uniforms, 1, 1, 0);
+  };
+  eachNeeded(
       c, number,
-      [&](uint32_t v) { return std::exchange(cycle.viewed[n.viewed + v - number], cycle.epoch) != cycle.epoch; },
-      [&](uint32_t v) {
-        c.views[v][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms, 1, 1, 0);
-      });
+      [&](uint32_t v) { return std::exchange(cycle.viewed[n.viewed + v - number], cycle.epoch) != cycle.epoch; }, run);
+  run(number);
 }
 
 // ---- which logic is behind a net ----

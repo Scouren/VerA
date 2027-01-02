@@ -553,6 +553,13 @@ FlowKernel Flow::make(const std::string& prefix) {
     if (viewFunctions(t)) sharedViews += t.members.size() - 1;
   for (uint32_t p = 0; p < views.size(); ++p)
     if (!out.views[p]) out.views[p] = viewFunction(p);
+  for (uint32_t p = 0; p < views.size(); ++p)
+    for (uint32_t before : out.needs[p])
+      if (ranks[before] >= ranks[p]) {  // (else there could be a circle, and eachNeeded would not end)
+        std::fprintf(stderr, "vera: internal error: digital views: %u reads what %u computes, and that is no lower\n",
+                     p, before);
+        std::abort();
+      }
   if (testSwitch("VERA_DIG_STATS") >= '3' && !views.empty())
     std::fprintf(stderr, "vera digital: %zu views, %zu of them equal to another\n", views.size(), sharedViews);
   out.bytes = static_cast<uint32_t>((stateEnd + 63) / 64 * 64);

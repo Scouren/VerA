@@ -785,6 +785,45 @@ TEST(an_endless_loop_in_a_digital_library_ends_its_instance_only) {
   fs::remove_all(dir);
 }
 
+// A primitive with a constant at an input that has edges in its table: in a library every object may move, a constant may not.
+TEST(a_library_has_a_primitive_with_a_constant_input) {
+  namespace fs = std::filesystem;
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-udp-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string lib = (dir / "cell.so").string(), path = (dir / "cell.v").string();
+  std::ofstream(path)
+      << "primitive dffs(q, d, c, s);\n  output q; reg q; input d, c, s;\n  table\n    ? ? 0 : ? : 1;\n"
+         "    0 r 1 : ? : 0;\n    1 r 1 : ? : 1;\n    ? n 1 : ? : -;\n    * ? 1 : ? : -;\n    ? ? r : ? : -;\n"
+         "  endtable\nendprimitive\n"
+         "module cell1(input clk, input s, output q, output p);\n  dffs a(q, 1'b0, clk, s);\n"
+         "  dffs b(p, 1'b1, clk, 1'b1);\nendmodule\n";
+  std::string out, err;
+  const std::vector<std::string> args{"--emit=shared", "-w", "-o", lib, path};
+  CHECK_EQ(runCompiler(parseArgs(args).value(), out, err), 0);
+  void* handle = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+  CHECK(handle != nullptr);
+  if (!handle) return;
+  const vams_digital* d = static_cast<const vams_model*>(dlsym(handle, "vams_model_cell1"))->digital;
+  void* inst = d->create(d);
+  const uint64_t none = 0, one = 1;
+  const auto at = [&](uint64_t t, const uint64_t& clk, const uint64_t& s) {
+    d->set(inst, 0, &clk, &none, t), d->set(inst, 1, &s, &none, t), d->run_until(inst, t);
+    uint64_t q[2], p[2];
+    d->get(inst, 2, &q[0], &q[1]), d->get(inst, 3, &p[0], &p[1]);
+    const auto said = [](const uint64_t v[2]) {
+      return v[1] ? 'x' : char('0' + v[0]);
+    };
+    return std::string{said(q), said(p)};
+  };
+  CHECK_EQ(at(0, none, none), "1x");
+  CHECK_EQ(at(1, none, one), "1x");
+  CHECK_EQ(at(2, one, one), "01");
+  CHECK_EQ(at(3, none, none), "11");
+  d->destroy(inst);
+  dlclose(handle);
+  fs::remove_all(dir);
+}
+
 // Which models a Verilog-AMS library has: the digital half of the one module that shares signals with
 // it is vams_library_mixed; everything else that is digital is a model, whichever input it comes from.
 TEST(a_mixed_signal_library_holds_one_module_that_shares_signals) {

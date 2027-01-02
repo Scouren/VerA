@@ -10,6 +10,7 @@
   which a block read the logic behind that input as the newer value made it, in releases too.
 - The last time step in the value change dump of a compiled program, the one that `$finish` ends, could show a variable of an `always @*` block with a value that the block gives it on its way, in
   releases too. What the program printed was right, and so was the dump of `vera --run`.
+- `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).

@@ -297,8 +297,9 @@ struct Lowering {
   bool moving(uint32_t expr) const {
     std::vector<uint32_t> objs;
     k.collectReads(expr, objs);
-    return !k.closed ||
-           std::ranges::any_of(objs, [&](uint32_t o) { return k.rep(o) >= moves.size() || moves[k.rep(o)]; });
+    return !objs.empty() && (!k.closed || std::ranges::any_of(objs, [&](uint32_t o) {
+      return k.rep(o) >= moves.size() || moves[k.rep(o)];
+    }));
   }
 
   // ---- whether a clocked primitive may be a process ----

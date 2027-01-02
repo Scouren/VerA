@@ -194,6 +194,7 @@ void Kernel::touch(uint32_t obj, uint32_t elem) {
     return;
   }
   at = cycle.epoch;
+  const Whole whole{finished};
   if (cycle.before.empty() && !cycle.touching && !cycle.netLater && !cycle.blind) {
     uint32_t& recipe = cycle.recipeOf[slot];
     if (recipe < 2)

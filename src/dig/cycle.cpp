@@ -495,6 +495,7 @@ void Kernel::unhide() {
 void Kernel::settleForReaders() {
   if (!cycle.stale || cycle.hide) return;
   runsHere();
+  const Whole whole{finished};
   const bool queued = std::exchange(planRun.sweepQueued, true);  // no event for it
   settleCycles();
   if (planRun.sweepDirty) runSweep();

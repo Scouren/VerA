@@ -1026,6 +1026,15 @@ struct Kernel : elab::ExprEval {
   void fireWoken(uint32_t mask);                // the groups that ownEdges names
   void settleCycles();
   void settleForReaders();
+  // After $finish the last time step is still shown (18.1). Logic that is evaluated only then had its value before: its blocks and functions
+  // run to their end, as if nothing had.
+  struct Whole {
+    uint8_t& finished;
+    const uint8_t was = std::exchange(finished, uint8_t(0));
+    ~Whole() {
+      if (was) finished = was;
+    }
+  };
   void settleLeads(bool tell = true);
   void settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell = true);
   void runPendingInCells(uint32_t comp);

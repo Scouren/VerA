@@ -1222,6 +1222,37 @@ TEST(a_core_library_stands_alone) {
   fs::remove_all(dir);
 }
 
+// What LLVM may make of a loop in a text: memset, which the library brings along, and no other function of the C library.
+TEST(loops_of_a_core_text_call_memset_alone) {
+  auto loop = [](const std::string& name, const std::string& body) {
+    return "define void @" + name + R"((ptr noalias %a, ptr noalias %b) {
+  br label %l
+l:
+  %k = phi i64 [ 0, %0 ], [ %m, %l ]
+  %m = add nuw nsw i64 %k, 1
+  %t = getelementptr inbounds double, ptr %a, i64 %k
+)" + body + R"(
+  %c = icmp eq i64 %m, 400
+  br i1 %c, label %o, label %l
+o:
+  ret void
+}
+)";
+  };
+  const std::string text =
+      loop("clears", "  store double 0.0, ptr %t, align 8") +
+      loop("copies",
+           "  %f = getelementptr inbounds double, ptr %b, i64 %k\n  %v = load double, ptr %f, align 8\n"
+           "  store double %v, ptr %t, align 8") +
+      loop("shifts",
+           "  %f = getelementptr inbounds double, ptr %a, i64 %m\n  %v = load double, ptr %f, align 8\n"
+           "  store double %v, ptr %t, align 8");
+  std::string error;
+  const std::string object = coreObject(text, *resolveTarget(CodegenOptions{}), 2, error);
+  CHECK_EQ(error, std::string());
+  CHECK(object.contains("memset") && !object.contains("memcpy") && !object.contains("memmove"));
+}
+
 // --values of a model that prints: the lines are those of `vera --run`.
 TEST(a_core_device_says_what_its_source_prints) {
   Run d("speaks", R"(module speaks(in, out); inout in, out; electrical in, out; integer n; real q;

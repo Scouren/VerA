@@ -35,8 +35,7 @@ const std::vector<uint32_t>& ControlDeps::of(uint32_t blk) {
   return memo[blk];
 }
 
-// $display and its kind, $info and $warning.
-static bool onlyPrints(const ir::Inst& in) {
+bool onlyPrints(const ir::Inst& in) {
   if (static_cast<AOp>(in.op) != AOp::SysTask) return false;
   const SysTask t = static_cast<SysTask>(in.a);
   return info(t).kind == SysTaskKind::Display || t == SysTask::Info || t == SysTask::Warning;

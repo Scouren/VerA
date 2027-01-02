@@ -75,7 +75,8 @@ typedef struct vams_core_layout {
   uint8_t unknown_count, terminal_count, row_count, site_count, field_count, generator_count, omitted_count;
   uint8_t limits;
   uint8_t
-      copies; /* 1: one device with an mfactor of m is m devices side by side, their inner unknowns too; 0: the model reads $mfactor */
+      copies; /* 1: one device with an mfactor of m is m devices side by side, their inner unknowns too, in all but `values` and `say`, where an
+                     output variable or a text may read $mfactor; 0: the model reads it for more */
   uint8_t constant;
   uint8_t reference;
   uint8_t

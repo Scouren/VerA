@@ -15,8 +15,8 @@
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - A device of `--emit=core` with an array that it reads or writes at a computed index could not be compiled by another LLVM than VerA's own (LLVM 22, `zig cc`): a name that LLVM writes in another way since
   then. In releases too.
-- A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
-  `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
+- A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state, a text or what `watch` says (`if (analysis("tran")) $bound_step(1n);`)
+  hangs on the answer it now has the fields `$analysis` and `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
 
 **Verilog designs for a circuit simulator**
@@ -34,6 +34,7 @@
 - `noise_table` and `noise_table_log`: generators of a kind of their own, and the entry `noise_knots`. A table that is not known while the model is compiled is named (`omitted`, VA0911).
 - `--messages` writes what the source prints, as an object of its own: a format for each `$strobe` and its kind, and an entry that gives the numbers. Before, text was dropped.
 - The layout says what each unknown is called, whether one device with a multiplier is many side by side (`copies`, in place of `limits_by_card`), and who reads the state (`remembers`).
+  `copies` is 1 as well where only output variables and printed texts read `$mfactor` (PSP103, HiSIM2, HiSIM_HV).
 - Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
   point was limited, and the layout says which devices can (`rejects`).
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.

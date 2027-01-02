@@ -187,10 +187,11 @@ find_program(VAMS_GNU_LD NAMES ld.bfd ld)
 execute_process(COMMAND ${CMAKE_CXX_COMPILER} -print-file-name=libstdc++.a OUTPUT_VARIABLE VAMS_STATIC_CXX OUTPUT_STRIP_TRAILING_WHITESPACE)
 execute_process(COMMAND ${VAMS_GNU_LD} --help OUTPUT_VARIABLE VAMS_GNU_LD_HELP ERROR_QUIET)
 if(CMAKE_OBJCOPY AND IS_ABSOLUTE "${VAMS_STATIC_CXX}" AND VAMS_GNU_LD_HELP MATCHES "force-group-allocation" AND NOT VAMS_SANITIZE)
+  add_executable(no_unique tools/gen/no_unique.cpp)
   add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/libvamscore.a
     COMMAND ${CMAKE_COMMAND} -DCXX=${CMAKE_CXX_COMPILER} -DLD=${VAMS_GNU_LD} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DAR=${CMAKE_AR}
-            -DLIBS=$<TARGET_FILE:vamsdig>,$<TARGET_FILE:vamssim> -DOUT=${CMAKE_BINARY_DIR}/libvamscore.a -P ${CMAKE_SOURCE_DIR}/tools/core_library.cmake
-    DEPENDS vamsdig vamssim ${CMAKE_SOURCE_DIR}/tools/core_library.cmake VERBATIM COMMENT "Joining libvamscore.a")
+            -DNO_UNIQUE=$<TARGET_FILE:no_unique> -DLIBS=$<TARGET_FILE:vamsdig>,$<TARGET_FILE:vamssim> -DOUT=${CMAKE_BINARY_DIR}/libvamscore.a -P ${CMAKE_SOURCE_DIR}/tools/core_library.cmake
+    DEPENDS vamsdig vamssim no_unique ${CMAKE_SOURCE_DIR}/tools/core_library.cmake VERBATIM COMMENT "Joining libvamscore.a")
   add_custom_target(vamscore ALL DEPENDS ${CMAKE_BINARY_DIR}/libvamscore.a)
   set(VAMS_CORE_LIBRARY ${CMAKE_BINARY_DIR}/libvamscore.a)
 else()

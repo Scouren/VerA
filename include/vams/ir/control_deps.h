@@ -27,6 +27,9 @@ struct Decided {
 };
 Decided decidedBy(const AmirModule& m, ControlDeps& on, uint32_t event);
 
+// $display and its kind, $info and $warning.
+bool onlyPrints(const ir::Inst& in);
+
 // Per instruction whether something else than a branch reads it.
 std::vector<uint8_t> readElsewhere(const AmirModule& m);
 

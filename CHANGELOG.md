@@ -61,8 +61,9 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
-- Compiling a design with a value change dump takes less where instances repeat: what the dump looks at is compiled once for equal ones. 40 instances of a block of 60 lines: 7 s for 80 (half of
-  it was a single function, for a net chosen at run time among all of them, `q[sel]`); a mesh of 36 routers a third less.
+- Designs with a value change dump compile faster, and many of their programs run faster: what the dump looks at is compiled once for equal instances, and a net is computed once, not again for
+  every other net that hangs on it. 40 instances of a block of 60 lines and a net that is one of theirs, chosen at run time (`q[sel]`): 5 s for 85, and the program executes half the
+  instructions. A mesh of 16 routers takes a quarter of what it took to compile.
 
 **Installing**
 

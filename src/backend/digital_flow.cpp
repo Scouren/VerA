@@ -547,7 +547,7 @@ FlowKernel Flow::make(const std::string& prefix) {
   out.window = windowFunction(wake, tick, edges);
   out.edges = edges;
   findEqualViews();
-  out.views.assign(views.size(), nullptr);
+  out.views.assign(views.size(), nullptr), out.needs.resize(views.size());
   size_t sharedViews = 0;
   for (Twins& t : equalViews)
     if (viewFunctions(t)) sharedViews += t.members.size() - 1;

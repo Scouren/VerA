@@ -236,6 +236,8 @@ struct Flow : FlowBody {
   std::vector<std::vector<uint32_t>> views;  // of `c.outs`, by index
   std::vector<size_t> viewFields;            // per view: where its fields begin, two for each of these (Out, OutX)
   std::vector<uint8_t> rests;                // per view: what it hangs on rests in most cycles
+  std::vector<uint32_t> ranks;               // per view: FlowBody::lent
+  std::vector<uint8_t> lends;                // per `c.outs`: other views read it, they do not compute it again
   void cutViews();
   void layoutViews(const std::function<uint32_t(uint64_t)>& room);
   void unlessMoved(LLVMBasicBlockRef go);

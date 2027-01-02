@@ -577,6 +577,9 @@ struct vd_component {
   vd_cycle_fn runUnknown, checkUnknown;  // while a memory has unknown words (null without memories)
   uint64_t numViews;
   const vd_cycle_fn (*views)[2];  // compute Out fields of `count` tiles; [1]: while a memory has unknown words
+  // Of a `flow` (null: nothing): view v reads what the views needs[needs[v]] up to needs[needs[v + 1]] compute. They
+  // have to be run before it.
+  const uint32_t* needs;
   // Of a `flow`. `run` goes on with the groups that its own clocks wake; `single` does not, and
   // `edges` says which they are (`cycles`: 1 by variables, 2 by nets, 3 both): once each time.
   vd_cycle_fn single, edges;
@@ -617,6 +620,15 @@ struct vd_program {
 };
 }
 
+// `run(v)` for view `view` and, before it, for those that it needs. `fresh(v)`: this one is still to be run, and not the
+// next time.
+template <class Fresh, class Run>
+void eachView(const vd_component& c, uint32_t view, const Fresh& fresh, const Run& run) {
+  if (!fresh(view)) return;
+  if (c.needs)
+    for (uint32_t i = c.needs[view]; i < c.needs[view + 1]; ++i) eachView(c, c.needs[i], fresh, run);
+  run(view);
+}
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
 constexpr uint64_t programLayout() {
@@ -1450,7 +1462,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint64_t> always;        // no place is known: they are looked at in every step
     std::vector<uint64_t> apart;         // `others` and `always`
     std::vector<uint32_t> outside;       // they are in vals, not in the state
-    struct View {                        // that has a net of the dump: a call of Kernel::view, made ready
+    struct View {                        // that has a net of the dump, or is needed for one: Kernel::view, made ready
       const vd_cycle_fn* run;            // by whether a memory has unknown words
       uint8_t* tile;
       const bool* unknown;

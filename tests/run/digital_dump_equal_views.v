@@ -50,6 +50,13 @@ module top;
       if (k == 33) release u[4].c.a;
     end
     #1 $dumpoff; $dumpflush;
+    rst = 1; sel = 0; sum = 0;  // nobody but this loop looks from here on
+    for (k = 0; k < 40; k = k + 1) begin
+      #5 clk = 1; #5 clk = 0; rst = 0;
+      sel = (sel + 7) % N; if (sel == 2) sel = 3;
+      #1 sum = {sum[30:0], sum[31]} ^ qs ^ half;
+    end
+    $display("%h", sum);
     fd = $fopen("digital_dump_equal_views.vcd", "r"); k = 0; sum = 0;
     while ($fgets(text, fd)) begin
       k = k + 1;

@@ -332,8 +332,8 @@ void Gen::openExpress(Express& e) {
     v.a = slotOf(x.i64, "a"), v.b = slotOf(x.i64, "b");
     if (v.input != kNone32) v.sa = slotOf(x.i64, "sa"), v.sb = slotOf(x.i64, "sb");
   }
-  for (uint32_t c = 0; c < cycles->comps.size(); ++c)
-    for (uint32_t v = 0; v < cycles->comps[c].views.size(); ++v) e.viewed[{c, v}] = slotOf(x.i32, "viewed");
+  for (const CycleComponent& c : cycles->comps)
+    e.viewed.push_back(slotOf(LLVMArrayType2(x.i32, c.views.size()), "viewed"));
 }
 
 void Gen::tryExpress(Express& e, uint32_t pc) {
@@ -371,7 +371,49 @@ void Gen::tryExpress(Express& e, uint32_t pc) {
 }
 
 void Gen::forgetViews(Express& e) {
-  for (auto& [cv1, p] : e.viewed) set(p, x.ci32(0));
+  for (size_t c = 0; c < e.viewed.size(); ++c)
+    LLVMBuildMemSet(B(), e.viewed[c], LLVMConstNull(x.i8), c64(4 * cycles->comps[c].views.size()), 4);
+}
+
+LLVMValueRef Gen::viewMark(LLVMValueRef marks, uint32_t view) {
+  LLVMValueRef i = c64(view);
+  return LLVMBuildInBoundsGEP2(B(), x.i32, marks, &i, 1, "");
+}
+
+// void(tile, uniforms, marks): of a `flow`, which has one tile.
+LLVMValueRef Gen::lookFunction(uint32_t comp, uint32_t view) {
+  LLVMValueRef& f = lookFns[{comp, view}];
+  if (f) return f;
+  const CycleComponent& c = cycles->comps[comp];
+  std::vector<uint32_t> order;
+  std::set<uint32_t> seen;
+  auto put = [&](uint32_t v, auto&& self) -> void {
+    if (!seen.insert(v).second) return;
+    for (uint32_t before : c.needs[v]) self(before, self);
+    order.push_back(v);
+  };
+  put(view, put);
+  LLVMTypeRef params[] = {x.ptr, x.ptr, x.ptr}, ofView[] = {x.ptr, x.ptr, x.i64, x.i64, x.i32};
+  f = LLVMAddFunction(x.mod, std::format("vd_look_{}_{}", comp, view).c_str(),
+                      LLVMFunctionType(x.voidTy, params, 3, 0));
+  LLVMSetLinkage(f, LLVMInternalLinkage);
+  x.attr(f, LLVMAttributeFunctionIndex, "nounwind");
+  const LLVMBasicBlockRef was = LLVMGetInsertBlock(B());
+  LLVMPositionBuilderAtEnd(B(), LLVMAppendBasicBlockInContext(x.c, f, "entry"));
+  for (uint32_t v : order) {
+    LLVMBasicBlockRef run = LLVMAppendBasicBlockInContext(x.c, f, ""), have = LLVMAppendBasicBlockInContext(x.c, f, "");
+    LLVMValueRef mark = viewMark(LLVMGetParam(f, 2), v);
+    LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, mark), x.ci32(0), ""), run, have);
+    LLVMPositionBuilderAtEnd(B(), run);
+    LLVMValueRef args[] = {LLVMGetParam(f, 0), LLVMGetParam(f, 1), c64(1), c64(1), x.ci32(0)};
+    LLVMBuildCall2(B(), LLVMFunctionType(x.i64, ofView, 5, 0), c.views[v], args, 5, "");
+    set(mark, x.ci32(1));
+    LLVMBuildBr(B(), have);
+    LLVMPositionBuilderAtEnd(B(), have);
+  }
+  LLVMBuildRetVoid(B());
+  LLVMPositionBuilderAtEnd(B(), was);
+  return f;
 }
 
 LLVMBasicBlockRef Gen::leaveAt(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back) {
@@ -648,7 +690,8 @@ void Gen::settleExpress(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back,
 void Gen::viewExpress(const CyclePlace& p, LLVMValueRef tile) {
   if (p.view == ~0u) return;
   const CycleComponent& c = cycles->comps[p.comp];
-  LLVMValueRef mark = xp->viewed.at({p.comp, p.view}), number = LLVMBuildAdd(B(), tile, x.ci32(1), "");
+  LLVMValueRef marks = xp->viewed[p.comp], mark = viewMark(marks, p.view),
+               number = LLVMBuildAdd(B(), tile, x.ci32(1), "");
   LLVMBasicBlockRef run = block("view"), have = block("viewed");
   LLVMBuildCondBr(B(), LLVMBuildICmp(B(), LLVMIntEQ, get(x.i32, mark), number, ""), have, run);
   LLVMPositionBuilderAtEnd(B(), run);
@@ -657,7 +700,13 @@ void Gen::viewExpress(const CyclePlace& p, LLVMValueRef tile) {
       LLVMBuildAdd(B(), LLVMBuildMul(B(), LLVMBuildZExt(B(), tile, x.i64, ""), c64(c.tileBytes), ""), c64(c.at), "");
   LLVMValueRef args[] = {LLVMBuildGEP2(B(), x.i8, get(x.ptr, xp->state), &off, 1, ""), get(x.ptr, xp->uniforms), c64(1),
                          c64(1), x.ci32(0)};
-  LLVMBuildCall2(B(), LLVMFunctionType(x.i64, params, 5, 0), c.views[p.view], args, 5, "");
+  if (c.needs.empty() || c.needs[p.view].empty()) {
+    LLVMBuildCall2(B(), LLVMFunctionType(x.i64, params, 5, 0), c.views[p.view], args, 5, "");
+  } else {
+    LLVMValueRef f = lookFunction(p.comp, p.view);
+    args[2] = marks;
+    LLVMBuildCall2(B(), LLVMGlobalGetValueType(f), f, args, 3, "");
+  }
   set(mark, number);
   LLVMBuildBr(B(), have);
   LLVMPositionBuilderAtEnd(B(), have);

@@ -1,4 +1,5 @@
-// What a dump looks at is compiled once for equal instances (src/backend/digital_flow_twins.cpp): counted in the emitted code.
+// What a dump looks at is compiled once: for equal instances (src/backend/digital_flow_twins.cpp), and for the nets that
+// other nets hang on (Flow::cutViews). Counted in the emitted code.
 #include <unistd.h>
 
 #include <filesystem>
@@ -39,10 +40,14 @@ Views viewsOf(std::string source, unsigned instances) {
 }
 }  // namespace
 
-TEST(equal_instances_share_the_functions_of_their_dumped_nets) {
+TEST(what_a_dump_looks_at_is_compiled_once) {
   std::ostringstream source;
   source << std::ifstream("tests/run/digital_dump_equal_views.v").rdbuf();
   const Views few = viewsOf(source.str(), 12), many = viewsOf(source.str(), 36);
   if (!few.large || many.large != few.large)
     ut::fail(__FILE__, __LINE__, std::format("{} large functions for 12 instances, {} for 36", few.large, many.large));
+  // A net that is one of theirs, chosen at run time, reads them: it does not compute them all again.
+  if (many.instructions > few.instructions + 24 * 40)
+    ut::fail(__FILE__, __LINE__,
+             std::format("{} instructions for 12 instances, {} for 36", few.instructions, many.instructions));
 }

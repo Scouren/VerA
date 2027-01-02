@@ -251,8 +251,9 @@ V FlowBody::external(uint32_t o, uint32_t elem) {
 V FlowBody::netBitsZ(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
   if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
     return bitsOf(netBits(o, elem, 0, k.objects[o].width), lo, w);
-  for (uint32_t u : d.driversOf(o, elem, lo, w))
-    if (c.drives(u, o, elem, lo, w)) unit(u);
+  if (!borrowed.contains(Ref{o, elem}))
+    for (uint32_t u : d.driversOf(o, elem, lo, w))
+      if (c.drives(u, o, elem, lo, w)) unit(u);
   std::vector<Seg> parts = piecesWithin(nets[Ref{o, elem}], lo, w);
   if (parts.size() == 1 && parts[0].lo <= lo && parts[0].lo + parts[0].v.w >= lo + w)
     return part(parts[0].v, static_cast<uint32_t>(lo) - parts[0].lo, w);

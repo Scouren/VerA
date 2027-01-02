@@ -197,6 +197,10 @@ Smaller designs fit in the processor's cache without: a 4x4 network would run 1.
 What only somebody outside looks at, under a dump every net, is computed by functions of its own, the views (`Flow::cutViews`), which were 40 to 90 % of the code of many designs with a dump.
 Equal ones are one function with a row in the same way, in designs of any size, unless they are small beside their row (`Flow::viewFunctions`).
 
+Nets that hang on the same registers and inputs are one view. Under a dump the logic of one net is under many others, and a view reads the nets of other views instead of
+computing them again (`FlowBody::lent`). What is under a net hangs on no more than the net itself, so "the one that hangs on less comes first" is an order without circles. Who runs
+a view runs those before it that it needs (`vd_component::needs`, `eachView`; in a loop of a bench `Gen::lookFunction`).
+
 ### Decisions that were tried the other way
 
 * Registers of a flow stay in memory and branches stay branches. Registers as SSA values over the cycle loop, and all arms computed

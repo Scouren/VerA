@@ -72,8 +72,10 @@
   its users' machines. VerA compiles and links with what it brings along, and the library needs no other and no symbol of the process. Its processor has to be named
   (`--target-cpu=x86-64-v3`): without one there is an error, never this machine's without a word ([docs/core.md](docs/core.md#as-a-library)).
 - The text, the library and the rule of `--depfile` are written beside their place and renamed. Two runs that make the same file at once leave a whole one, and a full disk leaves the old one.
+- A folder for temporary files (`$TMPDIR`) that is not there ended the compiler with an uncaught exception, for `--emit=exe`, `osdi`, `shared` and `core --shared`. It is named now, with the
+  reason. A link without room, in that folder or on the disk of the output, says so; before, it was "failed with status 135" and a trace of the linker's.
 - `--target-cpu` takes features behind the processor, `x86-64-v3,+avx512f,-fma`, for every output. A processor or a feature that LLVM does not know is an error: before, a wrong feature was left
-  out with a warning, and a wrong processor ended the compiler in the middle.
+  out with a warning, and a wrong processor ended the compiler in the middle. So is one that cannot carry the code, `i686` or `x86-64-v3,-sse2`.
 - The package `core` of the flake has the linker for it.
 
 **Verilog**
@@ -84,8 +86,8 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
-- `vera --emit=exe` did not come back from some designs that put one byte or half-word in several places of a word and combine it with itself shifted, as in
-  `(({b,b,b,b} << 20) ^ {b,b,b,b}) >> 27`, in releases too: a loop without end in LLVM, which no longer sees such words.
+- `vera --emit=exe` did not come back from some designs that have one byte or half-word in several places of a word and combine it with itself shifted, as in
+  `((w << 20) ^ w) >> 27` with `w = {b, b, b, b}`, with `b | b << 8 | ...`, or with bytes that a loop writes. In releases too: a loop without end in LLVM 22 and 23, which no longer sees such words.
 - Designs with a value change dump compile faster, and many of their programs run faster: what the dump looks at is compiled once for equal instances, and a net is computed once, not again for
   every other net that hangs on it. 40 instances of a block of 60 lines and a net that is one of theirs, chosen at run time (`q[sel]`): 5 s for 85, and the program executes half the
   instructions. A mesh of 16 routers takes a quarter of what it took to compile.

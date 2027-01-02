@@ -42,10 +42,11 @@ struct ModuleConfig {
   std::string pipeline;  // empty: no passes
   bool bitcode = false;  // the result is ThinLTO bitcode (link.cpp), not machine code
   OrderOptions order;    // of compact kernels, after the passes (order.cpp)
+  bool digital = false;  // of a Verilog design (Unit::digital)
   std::string text() const {
-    return std::format("vera-module-7|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|default", llvmIdentity(), target.llvmVersion,
+    return std::format("vera-module-8|{}|{}|{}|{}|{}|cg{}|{}|{}|{}|pic|{}", llvmIdentity(), target.llvmVersion,
                        target.triple, target.cpu, target.features, static_cast<int>(level), pipeline,
-                       bitcode ? "thinlto" : "object", order.text());
+                       bitcode ? "thinlto" : "object", order.text(), digital ? "digital" : "default");
   }
 };
 
@@ -56,12 +57,17 @@ OrderOptions orderOptions(const CodegenOptions& o) {
 }
 
 // The passes over generated code, and what LLVM leaves undone in it: that needs the code as LLVM's first passes leave it. They are those that its
-// pipeline begins with, in its order, so that they find little to do the second time.
-std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm) {
+// pipeline begins with, in its order, so that they find little to do the second time. `digital`: the words that freezeRepeats looks for are in
+// Verilog designs alone; models get the code they had without it.
+std::string optimise(LLVMModuleRef mod, const std::string& pipeline, LLVMTargetMachineRef tm, bool digital) {
   std::string error;
-  const bool parity = hasParity(mod), bits = hasBits(mod);
-  if (parity || bits) {
-    error = runPasses(mod, "function(simplifycfg,sroa,early-cse,instcombine<no-verify-fixpoint>,simplifycfg)", tm);
+  unsigned major = 0, minor = 0, patch = 0;
+  LLVMGetVersion(&major, &minor, &patch);
+  const bool parity = hasParity(mod), bits = hasBits(mod), repeats = digital && loopsOnRepeats(major);
+  if (parity || bits || repeats) error = runPasses(mod, "function(simplifycfg,sroa,early-cse)", tm);
+  if (error.empty() && repeats) freezeRepeats(mod);
+  if (error.empty() && (parity || bits)) {
+    error = runPasses(mod, "function(instcombine<no-verify-fixpoint>,simplifycfg)", tm);
     if (error.empty() && parity) foldParity(mod);
     if (error.empty() && bits) foldBits(mod);
 #ifdef VAMS_CHECK_PASSES
@@ -186,7 +192,7 @@ std::string emitThinBitcode(LLVMModuleRef mod, LLVMTargetMachineRef tm, const Mo
   // The optimiser, avoidMaskedMerge on what it made, then the writer. What the link makes of it is
   // link.cpp's to look at (maskedTernlog).
   const size_t writer = cfg.pipeline.find(",embed-bitcode");
-  error = optimise(mod, cfg.pipeline.substr(0, writer), tm);
+  error = optimise(mod, cfg.pipeline.substr(0, writer), tm, cfg.digital);
   if (error.empty()) avoidMaskedMerge(mod);
   if (error.empty()) error = runPasses(mod, cfg.pipeline.substr(writer + 1).c_str(), tm);
   if (!error.empty()) return {};
@@ -247,7 +253,7 @@ std::string compileFresh(const ModuleImage& image, const ModuleConfig& cfg, std:
         object = emitThinBitcode(mod, tm, cfg, error);
       } else {
         timer.read(mod);
-        if (!cfg.pipeline.empty()) error = optimise(mod, cfg.pipeline, tm);
+        if (!cfg.pipeline.empty()) error = optimise(mod, cfg.pipeline, tm, cfg.digital);
         timer.passes = timer.seconds();
         const unsigned noFloat = LLVMGetEnumAttributeKindForName(kNoVectoriser.data(), kNoVectoriser.size());
         for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
@@ -432,7 +438,7 @@ std::string pipelineOf(const Unit& x) {
 
 ModuleConfig configOf(const Unit& x, const ModuleImage& image, LLVMCodeGenOptLevel level, bool lto) {
   const int opt = x.opt.optLevel;
-  ModuleConfig cfg{x.target, level, pipelineOf(x), false, orderOptions(x.opt)};
+  ModuleConfig cfg{x.target, level, pipelineOf(x), false, orderOptions(x.opt), x.digital};
   if (!image.code) cfg.pipeline = "globaldce";
   if (image.cold && opt > 0) {
     cfg.level = LLVMCodeGenLevelNone;
@@ -449,7 +455,7 @@ ModuleConfig configOf(const Unit& x, const ModuleImage& image, LLVMCodeGenOptLev
 
 // --dump=llvm-opt: one module, in place.
 void optimizeForDump(Unit& x, LLVMTargetMachineRef tm, bool wantObject, ObjectCode& out) {
-  if (const std::string passes = pipelineOf(x); !passes.empty()) out.error = optimise(x.mod, passes, tm);
+  if (const std::string passes = pipelineOf(x); !passes.empty()) out.error = optimise(x.mod, passes, tm, x.digital);
   out.ir = textOf(x.mod);
   if (wantObject && out.error.empty()) out.objects.push_back(emitObject(x.mod, tm, out.error));
 }

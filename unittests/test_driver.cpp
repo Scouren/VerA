@@ -178,6 +178,43 @@ TEST(an_output_is_whole_at_any_time) {
   fs::remove_all(dir);
 }
 
+// (a test is a process of its own: what it sets in the environment is nobody else's)
+TEST(a_temporary_folder_that_is_not_there_is_named) {
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-tmpdir-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string source = dir / "m.va", none = dir / "none";
+  std::ofstream(source) << kPrelude
+                        << "module m(a, c); inout a, c; electrical a, c; analog I(a, c) <+ V(a, c); endmodule\n";
+  setenv("TMPDIR", none.c_str(), 1);
+  for (const std::vector<std::string>& kind :
+       {std::vector<std::string>{"--emit=core", "--shared", "--target-cpu=native"},
+        {"--emit=exe", "--no-cache"},
+        {"--emit=osdi", "--no-cache"},
+        {"--emit=shared", "--no-cache"}}) {
+    std::vector<std::string> args = kind;
+    args.insert(args.end(), {"--color=never", "-o", (dir / "out").string(), source});
+    std::string out, err;
+    CHECK(runCompiler(parse(args), out, err) != 0);
+    CHECK(err.contains("`" + none + "`") && err.contains("$TMPDIR") && err.contains(std::strerror(ENOENT)));
+    CHECK(!fs::exists(dir / "out"));
+  }
+  fs::remove_all(dir);
+}
+
+// Where the disk is full the system ends lld with a signal, and nothing that it has written says so.
+TEST(a_link_without_room_says_so) {
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-room-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string lld = dir / "ld.lld";
+  std::ofstream(lld) << "#!/bin/sh\nkill -BUS $$\n";
+  fs::permissions(lld, fs::perms::owner_all);
+  setenv("VERA_LD_LLD", lld.c_str(), 1);
+  const std::string object = "an object";
+  const auto linked = linkWithLld({&object, 1}, {"-shared"});
+  CHECK(!linked && linked.error().contains("no room") && linked.error().contains("$TMPDIR"));
+  fs::remove_all(dir);
+}
+
 TEST(a_core_library_is_asked_for_in_full) {
   auto refusal = [](std::vector<std::string> more) {
     more.insert(more.end(), {"--shared", "m.va"});
@@ -220,6 +257,12 @@ TEST(a_processor_is_named_with_its_features) {
     CHECK_EQ(refusal(good), std::string());
   CHECK(refusal("x86_64_v3").contains("no processor `x86_64_v3`"));
   CHECK(refusal(own + ",+nonsense").contains("no feature `+nonsense`"));
+#ifdef __x86_64__
+  // ... and one that cannot carry the code ended it too, or got wrong code.
+  for (const std::string cpu : {"i686", "x86-64-v3,-sse2", "x86-64-v3,-sse", "x86-64-v3,-64bit"})
+    CHECK(refusal(cpu).contains("--target-cpu=" + cpu + ":") && refusal(cpu).contains("64 bits and SSE2"));
+  for (const std::string cpu : {"k8", "x86-64-v3,-avx", "x86-64,-sse2,+fma"}) CHECK_EQ(refusal(cpu), std::string());
+#endif
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--emit=core", "--target-cpu=x86_64_v3", "m.va"}), out, err), 2);
   CHECK(err.contains("`x86_64_v3`"));

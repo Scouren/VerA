@@ -122,7 +122,8 @@ struct TargetInfo {
   }  // (`gpu`: also the lanes of a host)
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
-// Empty, or what of --target-cpu this LLVM does not know. Before there are threads: it looks at standard error.
+// Empty, or why there is no code for --target-cpu: a name that this LLVM does not know, a processor that cannot carry it. Before there
+// are threads: it asks a process of its own.
 std::string targetError(const CodegenOptions& options);
 // The node form of a module: what a circuit simulator stamps. A contribution
 // `I(p, n) <+ i + ddt(q)` adds +i to the resistive residual of node p and -i to that of

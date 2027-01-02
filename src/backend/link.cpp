@@ -18,11 +18,13 @@
 #include <fcntl.h>
 #include <link.h>
 #include <spawn.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -98,11 +100,17 @@ struct TempDir {
   fs::path path;
   std::string error;
   TempDir() {
-    std::string pattern = (fs::temp_directory_path() / "vera-XXXXXX").string();
+    const char* named = nullptr;  // (std::filesystem looks at the same four, and throws where the folder is not there)
+    for (const char* name : {"TMPDIR", "TMP", "TEMP", "TEMPDIR"})
+      if (const char* value = named ? nullptr : std::getenv(name); value && *value) named = value;
+    std::error_code ec;
+    const fs::path in = fs::absolute(named ? named : "/tmp", ec);
+    std::string pattern = (in / "vera-XXXXXX").string();
     if (mkdtemp(pattern.data()))
       path = pattern;
     else
-      error = "cannot create a temporary directory in " + fs::temp_directory_path().string();
+      error = std::format("cannot make a temporary folder in `{}` ($TMPDIR names another): {}", in.string(),
+                          std::strerror(errno));
   }
   ~TempDir() {
     std::error_code ignored;
@@ -110,6 +118,14 @@ struct TempDir {
   }
   TempDir(const TempDir&) = delete;
 };
+
+// Whether a link of `size` bytes that ended so wanted room in `folder`. lld writes its output through memory, and where the disk is full
+// the system ends it (SIGBUS): what it says then is where it stood, or nothing.
+bool lackedRoom(int status, const std::string& log, const fs::path& folder, size_t size) {
+  std::error_code ec;
+  return status == 128 + SIGBUS ||
+         (!log.contains("error: ") && fs::space(folder, ec).available < size + (size_t(1) << 20));
+}
 
 bool isBitcode(std::string_view object) {
   return object.starts_with("BC\xC0\xDE");
@@ -482,7 +498,7 @@ class Linker {
         fs::create_symlink(fs::absolute(lld, ec), dir->path / "ld.lld", ec);
         args.insert(args.end(), {"-B./", "-fuse-ld=lld"});
       }
-      ld(std::format("--threads={}", jobs));
+      ld("--threads=1");  // with more lld may wait for ever where the disk is full; --thinlto-jobs has the work
     }
     if (lto) {
       ld(std::format("--lto-O{}", std::min(options.optLevel, 3)));
@@ -504,10 +520,12 @@ class Linker {
       return std::unexpected(
           "cannot run `" + args[0] + "` (needed to produce `" + output + "`)" +
           (args[0] == "cc" ? ": install a C compiler, the package `gcc` or `clang` of your system" : ""));
+    const std::string said = slurp(log);
+    if (const fs::path folder = fs::path(absolute).parent_path(); withLld && lackedRoom(status, said, folder, 0))
+      return std::unexpected("cannot write `" + output + "`: " + std::strerror(ENOSPC));
     std::string command;
     for (const std::string& a : args) command += (command.empty() ? "" : " ") + a;
-    return std::unexpected(
-        std::format("`{}` failed with status {}:\n{}\ncommand: {}", args[0], status, slurp(log), command));
+    return std::unexpected(std::format("`{}` failed with status {}:\n{}\ncommand: {}", args[0], status, said, command));
   }
 
   static inline BackendServices kNone;
@@ -548,10 +566,12 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
   std::vector<std::string> known;
   if (cache && cache->get(ObjectCache::Kind::Probe, key, known) && known.size() == 1)
     return static_cast<unsigned>(std::strtoul(known[0].c_str(), nullptr, 10));
-  TempDir dir;
-  if (!dir.error.empty() || run({path, "--version"}, dir.path, dir.path / "log") != 0) return 0;
-  std::string text = slurp(dir.path / "log");  // LLD 18.1.3 (compatible with GNU linkers)
-  size_t at = text.find("LLD ");
+  const int said =
+      ::memfd_create("vera", MFD_CLOEXEC);  // no file: without a temporary folder lld is there all the same
+  const std::string log = std::format("/proc/self/fd/{}", said);
+  const std::string text = said >= 0 && run({path, "--version"}, "/", log) == 0 ? slurp(log) : std::string();
+  if (said >= 0) ::close(said);
+  size_t at = text.find("LLD ");  // LLD 18.1.3 (compatible with GNU linkers)
   unsigned v = at == std::string::npos ? 0 : static_cast<unsigned>(std::strtoul(text.c_str() + at + 4, nullptr, 10));
   if (cache && v != 0) cache->put(ObjectCache::Kind::Probe, key, std::to_string(v));
   return v;
@@ -626,14 +646,15 @@ std::expected<std::string, std::string> linkWithLld(std::span<const std::string>
   const int status = run(args, dir.path, dir.path / "link.log", lld);
   std::string bytes = status == 0 ? slurp(dir.path / "linked") : std::string();
   if (!bytes.empty()) return bytes;
-  std::string command = lld;
-  for (size_t i = 1; i < args.size(); ++i) command += " " + args[i];
-  std::string said = slurp(dir.path / "link.log");
+  const std::string said = slurp(dir.path / "link.log");
   size_t size = 0;
   for (const std::string& object : objects) size += object.size();
-  std::error_code ec;
-  if (fs::space(dir.path, ec).available < size)  // lld gives up there without a word of it
-    said += std::format("there is hardly room in `{}` ($TMPDIR names another folder)", dir.path.parent_path().string());
+  if (lackedRoom(status, said, dir.path, size))
+    return std::unexpected(
+        std::format("there is no room for the link in the temporary folder `{}` ($TMPDIR names another)",
+                    dir.path.parent_path().string()));
+  std::string command = lld;
+  for (size_t i = 1; i < args.size(); ++i) command += " " + args[i];
   return std::unexpected(std::format("`{}` failed with status {}:\n{}\ncommand: {}", lld, status, said, command));
 }
 

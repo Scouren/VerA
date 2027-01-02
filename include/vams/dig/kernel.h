@@ -913,6 +913,15 @@ struct Kernel : elab::ExprEval {
       LogicVec value;
     };
     std::vector<Before> before;  // cells the logic reads that were written since it settled: what it still goes by
+    std::vector<uint32_t>
+        beforeAt;  // per cell of vals: where it is in `before`, if it is (nobody takes back what is not true any more)
+    bool remembers(uint32_t slot) const {
+      return beforeAt[slot] < before.size() && before[beforeAt[slot]].slot == slot;
+    }
+    void remember(uint32_t obj, uint32_t elem, uint32_t slot, LogicVec value) {
+      beforeAt[slot] = static_cast<uint32_t>(before.size());
+      before.push_back({obj, elem, slot, std::move(value)});
+    }
     bool touching = false;
     // The last window with unknown words: twice as long the next time, up to the longest there is; then they are looked for again.
     uint64_t span = 32;
@@ -1099,7 +1108,7 @@ struct Kernel : elab::ExprEval {
   void mark(uint32_t unit);
   void requestSweep();
   void queueSweep();
-  void markReaders(uint32_t obj, const Change& c);
+  void markReaders(uint32_t obj, const Change& c, bool again = false);
   void markSwept(uint32_t obj, const Change& c, uint64_t mask);
   bool isArmed(uint32_t unit) const { return planRun.armed[unit >> 6] >> (unit & 63) & 1; }
   bool sweepReads(uint32_t obj);

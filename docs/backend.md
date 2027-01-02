@@ -91,9 +91,9 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 
 * **LLVM below 23 miscompiles a masked merge of integer bits with AVX-512** (`select(m, (a & ~C) | (b & C), b)`). `avoidMaskedMerge`
   (`llvm_compile.cpp`) rewrites the pattern before code generation; an LTO link with AVX-512 is searched for it and repeated without LTO if one is found.
-* **LLVM 23.1 does not come back** from some words that have one byte or half-word in several places and are combined with themselves shifted,
-  `(({b,b,b,b} << 20) ^ {b,b,b,b}) >> 27`: InstCombine clears and sets a flag for ever. Such a concatenation goes behind a `freeze` (`joinedParts`, `llvm_unit.h`),
-  a repetition `{4{b}}` is written by doubling. Words that a source puts together itself, with `|` and `<<`, can still do it.
+* **InstCombine of LLVM 22 and 23 does not come back** from some words that have one byte or half-word in several places and are combined with themselves
+  shifted, `((w << 20) ^ w) >> 27` with `w = {b, b, b, b}`. `freezeRepeats` (`repeats.cpp`) finds them behind LLVM's first passes, however the source puts
+  them together, and sets a `freeze` before both sides. What becomes such a word later in the pipeline (a loop that LLVM itself writes out) it does not see.
 * **Huge functions**: LLVM is superlinear in the length of a block. Flattened circuits are cut into parts (`llvm_split.cpp`), compact models never
   (it made HICUM three times slower), set-up code from 3,000 instructions on. Values that cross a cut go through a frame; the address of a variable
   does not, each part computes those that it reads: 7,900 stores of addresses in two blocks kept LLVM's list scheduler busy for 40 s.

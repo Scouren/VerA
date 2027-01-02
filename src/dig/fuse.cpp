@@ -255,7 +255,7 @@ uint32_t Kernel::fuse(uint32_t tid) {
     if (!plan.goesBy(o)) continue;
     LogicVec was(objects[o].width);
     was.a()[0] = l.before[2 * i], was.b()[0] = l.before[2 * i + 1];
-    c.before.push_back({o, 0, staticSlot_[o], std::move(was)});
+    c.remember(o, 0, staticSlot_[o], std::move(was));
   }
   planRun.sweepQueued = f.sweepQueued;
   if (plan.delays.on && (f.passed || l.pending)) {  // (digital_fuse_settled.cpp) what has been noted is to be done now

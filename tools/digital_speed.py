@@ -13,9 +13,11 @@ tests/bench/digital-<type>-llvm<version>.txt.
 """
 import argparse
 import concurrent.futures
+import math
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -162,6 +164,13 @@ def main():
         bad += worse
         if worse or n < was * 0.96 - 2000:
             print(f"  {k:24} {was} -> {n}{'  WORSE' if worse else ''}")
+    # Half a per cent everywhere, which no single count shows.
+    ratios = {k: math.log(n / old[k]) for k, n in now.items() if old.get(k)}
+    if ratios:
+        most = max(ratios, key=ratios.get)
+        each = [f"{kind} {100 * math.expm1(statistics.fmean(r)):+.2f} %" for kind in ("start", "cycles", "events")
+                if (r := [x for k, x in ratios.items() if k.startswith(kind)])]
+        print(f"on average: {', '.join(each)}; the most: {most} {100 * math.expm1(ratios[most]):+.2f} %")
     print(f"digital speed: {len(now)} counts, {bad} worse")
     return 1 if bad else 0
 

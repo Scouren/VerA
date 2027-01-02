@@ -9,10 +9,10 @@
 #include <cstring>
 #include <format>
 #include <mutex>
-#include <set>
 
-#include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "../../runtime/vams_device.h"
@@ -74,42 +74,6 @@ const char* mathIntrinsic(Builtin b) {
 
 using namespace be;
 
-// The same for two instructions that compute the same from the same places.
-static uint64_t textKey(LLVMValueRef v, unsigned depth) {
-  const uint64_t itself = reinterpret_cast<uintptr_t>(v);
-  if (!depth || !LLVMIsAInstruction(v) || LLVMIsAPHINode(v) || LLVMIsACallInst(v) || LLVMIsAAllocaInst(v))
-    return itself;
-  uint64_t key = LLVMGetInstructionOpcode(v);
-  for (int i = 0, n = LLVMGetNumOperands(v); i < n; ++i)
-    key = mix64(key ^ textKey(LLVMGetOperand(v, static_cast<unsigned>(i)), depth - 1));
-  return key;
-}
-
-LLVMValueRef be::joinedParts(Unit& x, LLVMValueRef word) {
-  std::vector<LLVMValueRef> todo{word};
-  std::set<uint64_t> seen;
-  while (!todo.empty()) {
-    LLVMValueRef v = todo.back();
-    todo.pop_back();
-    if (!LLVMIsAInstruction(v)) continue;
-    const LLVMOpcode op = LLVMGetInstructionOpcode(v);
-    const bool byConstant = LLVMGetNumOperands(v) == 2 && LLVMIsConstant(LLVMGetOperand(v, 1));
-    if (op == LLVMOr) {
-      todo.push_back(LLVMGetOperand(v, 1)), todo.push_back(LLVMGetOperand(v, 0));
-    } else if (op == LLVMZExt || (op == LLVMShl && byConstant)) {
-      todo.push_back(LLVMGetOperand(v, 0));
-    } else {
-      LLVMTypeRef t = LLVMTypeOf(v);
-      if (LLVMGetTypeKind(t) == LLVMVectorTypeKind) t = LLVMGetElementType(t);
-      LLVMValueRef mask = op == LLVMAnd && byConstant ? LLVMIsAConstantInt(LLVMGetOperand(v, 1)) : nullptr;
-      const bool narrow =
-          LLVMGetIntTypeWidth(t) < 8 || (mask && LLVMGetIntTypeWidth(t) <= 64 && LLVMConstIntGetZExtValue(mask) < 0xFF);
-      if (!narrow && !seen.insert(textKey(v, 8)).second) return LLVMBuildFreeze(x.b, word, "");
-    }
-  }
-  return word;
-}
-
 uint32_t contributionCount(const AmirModule& m) {
   uint32_t n = 0;
   for (const ir::Inst& i : m.body.insts)
@@ -155,28 +119,49 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
   return t;
 }
 
-// Of a processor or a feature that it does not know LLVM tells standard error alone. It goes on without the feature, and without the
-// processor it ends the process, or compiles for the plainest one.
+// Of a processor or a feature that it does not know LLVM tells standard error alone, and goes on without it. Where the processor
+// cannot carry the code (32 bits, no registers for a double), it ends the process. So another process compiles a function for it.
 std::string targetError(const CodegenOptions& o) {
   if (o.cpu.empty() || o.cpu == "native") return {};
   const auto target = resolveTarget(o);
   if (!target) return target.error();
-  std::string error, said;
-  const int before = ::fcntl(2, F_DUPFD_CLOEXEC, 3), file = ::memfd_create("vera", MFD_CLOEXEC);
-  if (before >= 0 && file >= 0 && ::dup2(file, 2) == 2) {
-    if (LLVMTargetMachineRef tm = targetMachine(*target, LLVMCodeGenLevelDefault, error)) LLVMDisposeTargetMachine(tm);
-    ::dup2(before, 2);
-    said.resize(static_cast<size_t>(std::max<off_t>(::lseek(file, 0, SEEK_END), 0)));
-    said.resize(static_cast<size_t>(std::max<ssize_t>(::pread(file, said.data(), said.size(), 0), 0)));
+  for (const char* level : {"x86-64", "x86-64-v2", "x86-64-v3", "x86-64-v4"})  // these do; the question takes 10 ms
+    if (o.cpu == level && target->triple.starts_with("x86_64")) return {};
+  const int file = ::memfd_create("vera", MFD_CLOEXEC);
+  std::fflush(nullptr);  // (or the other process writes it too)
+  const pid_t other = file >= 0 ? ::fork() : -1;
+  if (other == 0) {
+    const rlimit none{};
+    ::setrlimit(RLIMIT_CORE, &none);
+    ::dup2(file, 2);
+    std::string error;
+    coreObject(
+        "define double @carries(double %a, <4 x double> %b) {\n  %c = extractelement <4 x double> %b, i32 1\n"
+        "  %d = fadd double %a, %c\n  ret double %d\n}\n",
+        *target, 0, error);
+    (void)!::write(2, error.data(), error.size());
+    ::_exit(error.empty() ? 0 : 1);
   }
-  if (before >= 0) ::close(before);
-  if (file >= 0) ::close(file);
-  const size_t end = said.find("' is not a recognized "), begin = said.rfind('\'', end == 0 ? 0 : end - 1);
-  if (end == std::string::npos || begin >= end) return error;
-  return std::format("--target-cpu={}: LLVM {} knows no {} `{}` for {} (`x86-64-v3,+avx512f` is its spelling)", o.cpu,
-                     target->llvmVersion,
-                     said.substr(end).starts_with("' is not a recognized processor") ? "processor" : "feature",
-                     said.substr(begin + 1, end - begin - 1), target->triple);
+  int status = 0;
+  while (other > 0 && ::waitpid(other, &status, 0) < 0 && errno == EINTR) {
+  }
+  std::string said(static_cast<size_t>(file < 0 ? 0 : std::max<off_t>(::lseek(file, 0, SEEK_END), 0)), '\0');
+  if (file >= 0) {
+    said.resize(static_cast<size_t>(std::max<ssize_t>(::pread(file, said.data(), said.size(), 0), 0)));
+    ::close(file);
+  }
+  if (const size_t end = said.find("' is not a recognized "), begin = said.rfind('\'', end == 0 ? 0 : end - 1);
+      end != std::string::npos && begin < end)
+    return std::format("--target-cpu={}: LLVM {} knows no {} `{}` for {} (`x86-64-v3,+avx512f` is its spelling)", o.cpu,
+                       target->llvmVersion,
+                       said.substr(end).starts_with("' is not a recognized processor") ? "processor" : "feature",
+                       said.substr(begin + 1, end - begin - 1), target->triple);
+  if (status == 0 && !said.contains("error: ")) return {};   // (LLVM goes on after some errors)
+  const std::string line = said.substr(0, said.find('\n'));  // `LLVM ERROR: why`, `error: where: why`
+  const size_t why = line.rfind(": ");
+  return std::format("--target-cpu={}: no code for {} can be made for this processor{}{}", o.cpu, target->triple,
+                     target->triple.starts_with("x86_64") ? ", which has to have 64 bits and SSE2" : "",
+                     why == std::string::npos ? "" : " (LLVM: " + line.substr(why + 2) + ")");
 }
 
 namespace be {

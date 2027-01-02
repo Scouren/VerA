@@ -161,8 +161,10 @@ void Kernel::endOverride(const Instr& in, bool force) {
 void Kernel::endOverride(uint32_t obj, uint32_t elem, int64_t lo, uint32_t width, bool force) {
   if (!cutOverrides(obj, elem, lo, width, force)) return;
   if (plan.on && objects[obj].kind != ObjKind::Net) {
-    if (cycle.comps.size() && cycle.driven.start.empty()) findDrivers();
-    afterForce_.insert(afterForce_.end(), cycle.driven.begin(obj), cycle.driven.end(obj));
+    // (In --run as well, which never asks: a program may go on from its state.)
+    if (cycle.driven.start.empty()) findDrivers();
+    for (const uint32_t *u = cycle.driven.begin(obj), *e = cycle.driven.end(obj); u != e; ++u)
+      if (!std::ranges::contains(afterForce_, *u)) afterForce_.push_back(*u);
   }
   if (objOverrides.empty()) mayReturn();
   if (objects[obj].kind == ObjKind::Net) {

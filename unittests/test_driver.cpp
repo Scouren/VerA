@@ -200,6 +200,49 @@ endmodule
   std::filesystem::remove(words), std::filesystem::remove(state);
 }
 
+// A released variable keeps the value of the force until its `always @(*)` block runs again (9.3.2): --run has to write down that it has not.
+TEST(a_program_goes_on_from_a_state_of_run) {
+  const std::string at =
+                        (std::filesystem::temp_directory_path() / ("vera_resume_" + std::to_string(getpid()))).string(),
+                    state = at + ".state";
+  const std::string source = R"(module part(input c, input [7:0] a, output [7:0] q);
+  reg [7:0] y, r;
+  always @(*) y = a ^ 8'h0f;
+  always @(posedge c) r <= r + y;
+  initial r = 0;
+  assign q = r;
+endmodule
+module m;
+  reg c; reg [7:0] a; wire [7:0] q;
+  part u(c, a, q);
+  always #5 c = ~c;
+  initial begin
+    if ($test$plusargs("resume")) $restart(")" +
+                             state + R"(");
+    c = 0; a = 1;
+    #50 force u.y = 3;
+    #20 release u.y;
+    #2 $save(")" + state + R"(");
+    #100 $display("%0t y %0d q %0d", $time, u.y, q);
+    $finish(0);
+  end
+endmodule
+)";
+  const std::string wanted = "172 y 3 q 106\n";
+  std::string out, err;
+  CHECK_EQ(run({"--run", "m.v"}, source, &out, &err), 0);
+  CHECK_EQ(out, wanted);
+  CHECK_EQ(run({"--emit=exe", "-o", at, "m.v"}, source, &out, &err), 0);
+  out.clear();
+  if (FILE* p = popen((at + " +resume").c_str(), "r")) {
+    char text[256];
+    out.assign(text, fread(text, 1, sizeof text, p));
+    CHECK_EQ(pclose(p), 0);
+  }
+  CHECK_EQ(out, wanted);
+  std::filesystem::remove(at), std::filesystem::remove(state);
+}
+
 TEST(explain_and_help) {
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--explain", "VA0310"}), out, err), 0);

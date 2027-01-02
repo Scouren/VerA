@@ -76,12 +76,14 @@ class Turn final : public KernelHalf {
 
  private:
   const vams_core_digital& d;
+  const bool device = d.in_states || d.out_fields;  // of a mixed design; else pins (or none)
   const std::unique_ptr<ProgramKernel> k;
   const MixedLinks& links() const { return k->info.links; }
 
   std::string text;    // the records of this call
   uint32_t over = 0;   // what every further call answers
   bool begun = false;  // there has been a call
+  bool later = false;  // ... and one at an earlier time
   double time = 0.0, timeBefore = 0.0;
   std::vector<double> in, before;  // what the device says now, and at the end of the time before
   std::vector<double> shown;       // `out`, as the caller has it
@@ -123,17 +125,17 @@ class Turn final : public KernelHalf {
   // ---- one call ----
   uint32_t run(const vams_core_turn& t) {
     if (!begun || t.time > time) {
-      if (begun) before = in, timeBefore = time;
+      if (begun) before = in, timeBefore = time, later = true;
       std::ranges::fill(fired, uint8_t(0));
       time = t.time;
     }
     const bool first = !std::exchange(begun, true), other = first || !std::equal(in.begin(), in.end(), t.in, same);
     std::copy_n(t.in, in.size(), in.begin());
-    if (d.in_states) {
+    if (device) {
       if (std::exchange(resume, false)) keepEvents(), goOn();
       probes(1.0);
-      if (first)
-        variables();  // (LRM 8.4.1: the analog initial blocks and the operating point come before the initial blocks)
+      if (!later)
+        variables();  // (LRM 8.4.1: analog initial blocks and the operating point come before the initial blocks)
       if (other) touch(tickAtOrBefore(time));
     } else if (other) {
       pins(first);
@@ -144,7 +146,7 @@ class Turn final : public KernelHalf {
       uint64_t tick;
       bool between = false;
       while (!k->finished && nextTime(tick) && tick <= horizon) {
-        between = probesAt(secondsOf(tick)) || between;
+        if (!k->sched.paused()) between = lineUp(tick) || between;  // (one that stands still has had them)
         k->runUntil(tick);
         if (k->sched.paused() || (!k->finished && changed())) return answer(VAMS_CORE_TURN_CHANGED);
       }
@@ -157,7 +159,7 @@ class Turn final : public KernelHalf {
       }
       if (between) probes(1.0);
       // The analog variables are final when nothing of this time is left (LRM 7.3.6.4).
-      if (!std::exchange(final, true)) variables();
+      if (!std::exchange(final, true)) variables(false);
       if (!nextTime(tick) || tick > horizon) break;
     }
     std::ranges::fill(fired, uint8_t(0));
@@ -180,14 +182,21 @@ class Turn final : public KernelHalf {
     }
     return share < 1.0;
   }
-  bool probesAt(double t) {  // LRM 7.3.6.3
-    return t >= timeBefore && t < time && time > timeBefore && !links().probes.empty() &&
-           probes((t - timeBefore) / (time - timeBefore));
+  // What a digital step at `tick` reads: the probes as they were then, on the straight line from the last point to this one (LRM
+  // 7.3.6.3); one at the time of the point sees its solution, the analog variables too (7.3.3). Whether the probes are others than now.
+  bool lineUp(uint64_t tick) {
+    const double t = secondsOf(tick);
+    if (!later || t < timeBefore) return false;
+    if (std::fabs(t - time) <= std::min(1e-12 * time, 0.5 * d.tick)) return variables(), false;
+    return t < time && !links().probes.empty() && probes((t - timeBefore) / (time - timeBefore));
   }
-  void variables() {
-    for (size_t n = 0; n < told.size(); ++n)
-      if (const double v = in[variableAt() + n]; !same(v, std::exchange(told[n], v)))
-        write(links().outputs[n].sig, v, tickAtOrBefore(time), links().outputs[n].elem);
+  void variables(bool now = true) {
+    for (size_t n = 0; n < told.size(); ++n) {
+      const MixedLinks::Link& l = links().outputs[n];
+      const double v = in[variableAt() + n];
+      if (same(v, std::exchange(told[n], v))) continue;
+      now ? writeNow(l.sig, v, l.elem) : write(l.sig, v, tickAtOrBefore(time), l.elem);
+    }
   }
   void analogEvents() {
     for (size_t n = 0; n < happened.size(); ++n) {
@@ -218,12 +227,7 @@ class Turn final : public KernelHalf {
   }
 
   // ---- out of it ----
-  double valueOf(const MixedLinks::Link& l) {
-    if (l.plane == MixedLinks::kLeftBound || l.plane == MixedLinks::kRightBound) return static_cast<double>(l.first);
-    if (l.select) return readSelect(l.sig, l.first, l.last, l.plane, l.elem);
-    if (l.plane == 3) return readElement(l.sig, l.elem);
-    return l.plane ? readPlane(l.sig, l.plane, l.elem) : read(l.sig);
-  }
+  double valueOf(const MixedLinks::Link& l) { return vams::valueOf(*this, l); }
   double pin(uint32_t n) {
     const uint32_t obj = k->rep(d.places[2 * (d.in_count + n)]);
     if (d.out_kinds[n] == VAMS_CORE_TURN_NUMBER) return k->objReal(obj, 0);
@@ -236,7 +240,7 @@ class Turn final : public KernelHalf {
   }
   // `shown` as it is now.
   void look() {
-    if (!d.in_states) {
+    if (!device) {
       for (uint32_t n = 0; n < d.out_count; ++n) shown[n] = pin(n);
       return;
     }
@@ -248,7 +252,7 @@ class Turn final : public KernelHalf {
   }
   // Whether the analog half would see something else than in its last solution.
   bool changed() {
-    if (!d.in_states) {
+    if (!device) {
       for (uint32_t n = 0; n < d.out_count; ++n)
         if (!same(pin(n), shown[n])) return true;
       return false;

@@ -1,6 +1,7 @@
 //@ args: --run
 // Step control in a mixed run: a switched capacitor of 1 pF fills one of 4 pF. Each clock phase begins with a time
 // constant of 1 ns and lasts 500: V(o) = 1 - 0.8^k after k transfers, in the middle of the phase that follows, to 1e-3.
+// rounds: 10e-6 2e-9
 //! solve
 //! print none
 //! tolerance

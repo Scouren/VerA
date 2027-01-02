@@ -153,6 +153,7 @@ class CoreModel : CoreTables {
     return std::ranges::any_of(cells, [&](uint32_t c) { return constantText(m, c) == kStaticField; });
   });
   std::vector<uint32_t> fieldColumn;  // per AmirModule::Core::fields: its column
+  const uint32_t version = m.core.mixed ? VAMS_CORE_DIGITAL_VERSION : kVersion;
   CoreLimits limited;
 };
 
@@ -608,16 +609,24 @@ void CoreModel::layout() {
   std::vector<uint32_t> cellOf;
   size_t jumped = VAMS_CORE_NO_STATE;
   const std::vector<uint8_t> written = storedFirst(m);
+  CoreAcross& across = facts.across;
+  across.stateOf.assign(cells.size(), kNone32), across.fieldOf = across.stateOf;
   for (uint32_t k = 0; k < m.memory.size(); ++k) {
     const AmirModule::MemoryVar& v = m.memory[k];
+    const bool told = k == m.core.jumped || std::ranges::contains(m.core.told, k);  // (somebody outside reads it)
     for (uint32_t j = 0; j < v.count && v.first + j < cells.size(); ++j) {
       if (j < v.init.size()) cells[v.first + j] = v.init[j];
-      if (v.retained && (!written[k] || k == m.core.jumped)) {
+      if (v.retained && (!written[k] || told)) {
         if (k == m.core.jumped) jumped = state.size();
+        if (k == m.core.noValue) across.noValue = static_cast<uint32_t>(state.size());
+        if (std::ranges::contains(m.core.carried, k)) across.carried.push_back(static_cast<uint32_t>(state.size()));
+        if (std::ranges::contains(m.core.kept, v.first + j)) across.kept.push_back(static_cast<uint32_t>(state.size()));
+        across.stateOf[v.first + j] = static_cast<uint32_t>(state.size());
         cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
       }
     }
   }
+  for (const auto& [cell, place] : m.core.given) across.fieldOf[cell] = fieldColumn[place - kCoreFields];
   facts.cellOf = cellOf, facts.state = state, facts.bounding = boundingStates(m, cellOf);
   set("state", state.size()), set("cells", cells.size());
   table("cells", numbers("double", cells));
@@ -663,7 +672,7 @@ void CoreModel::layout() {
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
       "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {}, i8 {} }}\n",
-      v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
+      v("symbol"), version, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
       boundingText(facts.bounding), facts.remembers, v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"),
       watches.empty() ? "@core.unknownNames" : "@core.watches", delays.empty() ? "@core.unknownNames" : "@core.delays",
       static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0, rejects(m) ? 1 : 0);
@@ -804,7 +813,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
     return std::unexpected("it has more than 63 unknowns, or a card of more than 60,000 numbers");
   if (!lanes.table.ac.empty() || !lanes.table.dyn.empty())
     return std::unexpected("it has a source or a delay of small signals");
-  values["symbol"] = std::format("vera_v{}_{}__", kVersion, name);
+  values["symbol"] = std::format("vera_v{}_{}__", version, name);
   unknowns();
   outputs();
   sources();
@@ -910,7 +919,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   // missed at every element.
   constexpr size_t kFewOutputs = 48;
   values["sharedLoop"] = std::stoull(values.at("outputs")) <= kFewOutputs ? ", !llvm.loop !900000" : "";
-  std::string out = std::format("; model {}, made by vera --emit=core, interface version {}\n", name, kVersion);
+  std::string out = std::format("; model {}, made by vera --emit=core, interface version {}\n", name, version);
   out += portableIr(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
@@ -938,7 +947,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   out += std::format("\n@{} = constant i8 0\n", facts.made);
   if (std::string error = mistakeInIr(out); !error.empty()) return std::unexpected(error);
   facts.nodeOf = nodeOf;
-  return CoreText{std::move(out), std::move(limited.dropped)};
+  return CoreText{std::move(out), std::move(limited.dropped), facts.across};
 }
 
 }  // namespace

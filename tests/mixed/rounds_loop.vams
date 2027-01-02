@@ -1,0 +1,18 @@
+//@ args: --run
+// A clocked comparator whose answer discharges what it compares: a loop through both halves at each clock edge.
+// rounds: 40e-9 1e-10
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_loop;
+  electrical a, in; reg d = 0, clk = 0, q = 0; integer ones = 0;
+  analog begin
+    V(in) <+ 0.3;
+    I(a) <+ 1p * ddt(V(a)) + (analysis("static") ? V(a) : ((q ? 1.0 : 0.0) - V(in)) * 1m);
+  end
+  always #1 clk = ~clk;
+  always @(posedge clk) begin q = V(a) > 0; ones = ones + q; end
+  initial #39.5 $display("%0t ones %0d %.3f", $time, ones, V(a));
+endmodule
+//! print none
+//! time 0, 10p, 40n
+//! solve

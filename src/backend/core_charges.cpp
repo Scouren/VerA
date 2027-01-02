@@ -137,6 +137,7 @@ class ChargePaths {
     std::map<std::pair<uint32_t, uint32_t>, uint32_t> charges;  // per contribution and derivative: that of its charge
     auto variable = [&] {
       out.memory.push_back({m.name, Type::Real, out.memoryCells(), 1, {}});
+      out.core.carried.push_back(static_cast<uint32_t>(out.memory.size() - 1));
       return static_cast<uint32_t>(out.memory.size() - 1);
     };
     for (const auto& [contribution, of] : terms)

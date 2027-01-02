@@ -1,0 +1,20 @@
+//@ args: --run
+// A digital event in an analog block, what it leaves there, an analog variable that a digital block reads, and the initial blocks, which see the
+// operating point.
+// rounds: 30e-9 5e-10
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_event;
+  electrical a; reg clk = 0; real held = 0; integer n = 0; real v;
+  analog begin
+    V(a) <+ 0.1e9 * $abstime;
+    @(posedge clk) begin held = V(a); n = n + 1; end
+    v = V(a) * 2;
+  end
+  always #4 clk = ~clk;
+  always @(negedge clk) $display("%0t %.4f %0d %.4f", $time, held, n, v);
+  initial $display("start %.4f", V(a));
+endmodule
+//! print none
+//! time 0, 10p, 30n
+//! solve

@@ -491,24 +491,13 @@ std::string notInTurns(const Sim& sim) {
   return {};
 }
 
-// A Verilog design by itself: its pins are the ports of its top module, a vector from its left bound to its right.
-int buildDigitalCore(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
-  Front f(options, err, stderrIsTerminal);
-  if (f.status) return f.status;
-  Sim& sim = *f.sim;
-  renderCompilationDiagnostics(f.c, f.render, true, err);
-  const auto refused = [&](const std::string& what) {
-    err += "error[VA0902]: " + what + " in a digital file of --emit=core is not implemented yet\n";
-    return 1;
-  };
-  if (const std::string what = notInTurns(sim); !what.empty()) return refused(what);
-  const be::DigitalModelSpec ports = modelOf(sim, f.c, nullptr);
-  be::DigitalTurnSpec turn;
-  turn.symbol =
-      std::format("vera_v{}_{}__", VAMS_CORE_DIGITAL_VERSION, options.coreName.empty() ? ports.name : options.coreName);
-  turn.tick = ports.tick;
+// A Verilog design by itself: its pins are the ports of its top module, a vector from its left bound to its right. Empty, or what
+// has no form as one.
+std::string pinsOf(Sim& sim, const Compilation& c, const std::string& coreName, be::DigitalTurnSpec& turn) {
+  const be::DigitalModelSpec ports = modelOf(sim, c, nullptr);
+  turn.symbol = std::format("vera_v{}_{}__", VAMS_CORE_DIGITAL_VERSION, coreName.empty() ? ports.name : coreName);
   for (size_t i = 0; i < ports.portNames.size(); ++i) {
-    if (ports.portDir[i] == 3) return refused("the inout port `" + ports.portNames[i] + "`");
+    if (ports.portDir[i] == 3) return "the inout port `" + ports.portNames[i] + "`";
     std::vector<be::DigitalTurnSpec::Value>& to = ports.portDir[i] == 1 ? turn.in : turn.out;
     const elab::Decl& d = sim.design.objects[ports.portDecl[i]];
     if (d.kind == elab::ObjKind::Real) {
@@ -521,15 +510,99 @@ int buildDigitalCore(const Options& options, std::string& out, std::string& err,
                     VAMS_CORE_TURN_BIT, 0, ports.portDecl[i], bit});
     }
   }
+  return {};
+}
+
+// What the two halves of a mixed design tell each other, in the order of vams_dig::Turn: the device has it where `across` says. What
+// it has no place for, for it never looks, is left out.
+void acrossOf(Sim& sim, dig::ProgramInfo& info, const CoreAcross& across, be::DigitalTurnSpec& turn) {
+  const auto name = [&](const MixedLinks::Link& l) {
+    const uint32_t h = info.linkObjs[l.sig];
+    if (h == kNone32) return std::string();
+    const elab::Decl& d = sim.design.objects[h];
+    std::string s = sim.design.scopes[d.scope].path + "." + std::string(sim.symText(d.name));
+    if (d.count > 1) s += std::format("[{}]", l.elem);
+    if (l.select)
+      return s + (l.first == l.last ? std::format("[{}]", l.first) : std::format("[{}:{}]", l.first, l.last));
+    return d.hasRange && l.plane && l.plane < 3 ? s + std::format("[{}:{}]", d.range.left, d.range.right) : s;
+  };
+  const auto take = [&](std::vector<MixedLinks::Link>& links, const std::vector<uint32_t>& places,
+                        std::vector<be::DigitalTurnSpec::Value>& to) {
+    std::erase_if(links, [&](const MixedLinks::Link& l) { return places[l.cell] == kNone32; });
+    for (const MixedLinks::Link& l : links)
+      to.push_back({name(l),
+                    static_cast<uint8_t>(l.plane == 1   ? VAMS_CORE_TURN_VALUE
+                                         : l.plane == 2 ? VAMS_CORE_TURN_UNKNOWN
+                                                        : VAMS_CORE_TURN_NUMBER),
+                    places[l.cell], 0, 0});
+  };
+  take(info.links.probes, across.stateOf, turn.in);
+  take(info.links.outputs, across.stateOf, turn.in);
+  take(info.links.events, across.stateOf, turn.in);
+  take(info.links.inputs, across.fieldOf, turn.out);
+  take(info.links.flags, across.fieldOf, turn.out);
+  turn.device = true;
+  turn.kept = across.kept, turn.carried = across.carried, turn.noValue = across.noValue;
+}
+
+// The text of a digital file. Empty, or why there is none.
+std::string digitalText(Sim& sim, const dig::ProgramInfo& info, be::DigitalTurnSpec& turn,
+                        const CodegenOptions& codegen, std::string& ir) {
+  if (const std::string what = notInTurns(sim); !what.empty()) return what;
+  turn.tick = std::pow(10.0, sim.design.precision);
+  std::string err;
   TargetInfo target;
-  if (!targetOf(options.codegen, target, err)) return 2;
-  dig::ProgramInfo info = programInfo(sim, f.c, options, Render{DiagContext{f.c.sm, &f.c.tokens}}, f.c.diags);
-  info.mixed = true;  // (the run's diagnostics alone)
+  if (!targetOf(codegen, target, err)) return err;
   const std::string bytes = imageOf(sim, info);
-  const ObjectCode code =
-      be::compileDigitalProgram(sim, bytes, options.codegen, target, IrDump::Emitted, nullptr, nullptr, &turn);
-  const int status = writeText(options, be::portableIr(code.ir), out, err);
+  ir = be::portableIr(
+      be::compileDigitalProgram(sim, bytes, codegen, target, IrDump::Emitted, nullptr, nullptr, &turn).ir);
+  return {};
+}
+std::string notInDigitalFile(const std::string& what) {
+  return "error[VA0902]: " + what + " in a digital file of --emit=core is not implemented yet\n";
+}
+
+int buildDigitalCore(const Options& options, std::string& out, std::string& err, bool stderrIsTerminal) {
+  Front f(options, err, stderrIsTerminal);
+  if (f.status) return f.status;
+  renderCompilationDiagnostics(f.c, f.render, true, err);
+  dig::ProgramInfo info = programInfo(*f.sim, f.c, options, Render{DiagContext{f.c.sm, &f.c.tokens}}, f.c.diags);
+  info.mixed = true;  // (the run's diagnostics alone)
+  be::DigitalTurnSpec turn;
+  std::string ir, why = pinsOf(*f.sim, f.c, options.coreName, turn);
+  if (why.empty()) why = digitalText(*f.sim, info, turn, options.codegen, ir);
+  if (!why.empty()) return err += notInDigitalFile(why), 1;
+  const int status = writeText(options, ir, out, err);
   return status || options.depfile.empty() ? status : writeDependencies(options, {&f.c}, err);
+}
+
+// The digital file of a split design (c.diags has its warnings): of the one whose device is `module`, or null: of one without analog
+// modules, whose top has the pins. What is refused is reported.
+bool coreDigitalHalf(Compilation& c, const ModelInput* device, const std::string& name, const CoreAcross& across,
+                     std::string& ir) {
+  DiagSink elaboration(&c.options.diag);
+  std::unique_ptr<Half> half = elaborateHalf(c, c.mixed->top, elaboration);
+  if (!half) return mixed::appendRebased(c.diags, elaboration.all(), c.sm, c.mixed->tokens), false;
+  Sim& sim = *half->sim;
+  dig::ProgramInfo info = halfInfo(sim, c, c.options, elaboration);
+  be::DigitalTurnSpec turn;
+  std::string why;
+  if (device) {
+    const size_t module = static_cast<size_t>(device->hir - c.hir.modules.data());
+    std::vector<std::pair<std::string, std::string>> sigs;
+    mixed::mixedLinkPlan(c, module, info.links, sigs);
+    mixed::mixedLinks(sim, *c.mixed, sigs, info.linkObjs, info.linkWreal, info.links, elaboration);
+    mixed::keepDigitalOutputs(
+        *c.mixed, sigs, [&](uint32_t sig) { return sig < info.linkObjs.size() && info.linkObjs[sig] != kNone32; },
+        info.links);
+    acrossOf(sim, info, across, turn);
+    turn.symbol = std::format("vera_v{}_{}__", VAMS_CORE_DIGITAL_VERSION, name);
+  } else {
+    why = pinsOf(sim, c, name, turn);
+  }
+  if (why.empty()) why = digitalText(sim, info, turn, c.options.codegen, ir);
+  if (!why.empty()) c.diags.report(DiagId::Unimplemented).arg(why + " in a digital file of --emit=core");
+  return why.empty();
 }
 
 // A split design without analog modules: the digital half alone, as a program. `prefix`:

@@ -130,6 +130,14 @@ struct AmirModule {
     bool sampled = false;  // it has a zi_*: what it does by frequency is no G + j w C
     uint32_t jumped = kNone32,
              fault = kNone32;  // variables: an event has happened; a point that the module gives up at
+    std::vector<uint32_t> carried;  // variables that hold what a waveform was at the last point
+    // Of the analog half of a mixed design (docs/core-mixed.md):
+    bool mixed = false;  // it is one: interface version 16
+    std::vector<std::pair<uint32_t, uint32_t>>
+        given;                   // cells of the memory that the digital half fills, and the place of the field
+    std::vector<uint32_t> told;  // variables that it reads
+    std::vector<uint32_t> kept;  // cells that the statement of a digital event assigns
+    uint32_t noValue = kNone32;  // the variable that says that a solution used an x or z
     bool knot(uint32_t variable) const {
       for (const Table& t : tables)
         if (variable >= t.first && variable < t.first + t.count) return true;
@@ -306,6 +314,14 @@ struct CoreOperators {
   std::function<void(const std::string&)> read = nullptr;  // is told the file of a noise_table
   bool analysis = false;  // analysis("tran") and the like by what the simulator writes in `$analysis` and `$static`
 };
+// Cells of variables that the simulator fills by fields of the instance, `name` and what they are before it does (a digital value in
+// a mixed design): at the start of every evaluation. Core::given says which field.
+struct CoreGiven {
+  uint32_t variable, element;
+  std::string name;
+  double standard;
+};
+void coreGiven(AmirModule& m, const std::vector<CoreGiven>& cells);
 // Whether a call of analysis() names another one than "noise", of which every entry of a device knows whether it is one.
 bool asksForAnalysis(const AmirModule& m, const ir::Inst& call);
 bool coreOperators(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const CoreOperators& which);

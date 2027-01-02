@@ -4,6 +4,7 @@
 #include <memory>
 #include <utility>
 
+#include "../ir/amir_rebuild.h"
 #include "kernel/card_only.h"
 #include "vams/backend/codegen.h"
 #include "vams/ir/control_deps.h"
@@ -98,6 +99,29 @@ std::unique_ptr<AmirModule> coreModule(const AmirModule& given, const std::funct
   if (others || analysis)
     coreOperators(write(), intern,
                   {.initial = others, .others = false, .nets = false, .read = nullptr, .analysis = analysis});
+  // That a solution uses a digital value with x or z bits is an error (LRM 7.3.2), which a state says.
+  const auto known = [](const ir::Inst& in) {
+    return static_cast<AOp>(in.op) == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::KnownBits;
+  };
+  if (std::ranges::none_of((out ? *out : given).body.insts, known)) return out;
+  AmirModule& to = write();
+  const uint32_t says = to.core.noValue = static_cast<uint32_t>(to.memory.size());
+  to.memory.push_back({intern("$novalue"), Type::Real, to.memoryCells(), 1, {0.0}});
+  to.core.told.push_back(says);
+  auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
+    if (i == 0) nb.effect(AOp::Store, says, kNone32, nb.zero());
+  };
+  auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t list, uint32_t) {
+    if (!known(old.body.insts[i])) return kNone32;
+    const uint32_t value = nb.inst(list).a,
+                   unknown = nb.inst(nb.inst(list).b).a;  // (its bits; which of them are x or z)
+    const uint32_t some = nb.value(AOp::CmpNe, Type::Integer, unknown, nb.constant(0.0, Type::Integer));
+    nb.effect(AOp::Store, says, kNone32,
+              nb.value(AOp::Select, Type::Real, some, nb.constant(1.0), nb.value(AOp::Load, Type::Real, says)),
+              old.body.origin[i]);
+    return value;
+  };
+  rebuildAmir(to, after, replace, FpModel::Exact);
   return out;
 }
 

@@ -1,0 +1,22 @@
+//@ args: --run
+// A constant current into c * ddt(V), and a digital value that doubles c at 10 ns: V goes on from 10 V, at half the slope. Beside it
+// ddt(d * V), whose charge stays, so V halves. (By hand: 5 5, 10 5, 12.5 7.5.)
+// rounds: 20e-9 1e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_charge;
+  electrical a, b; real c = 1e-12, d = 1e-12;
+  analog begin
+    I(a) <+ analysis("static") ? V(a) : -1m; I(a) <+ c * ddt(V(a));
+    I(b) <+ analysis("static") ? V(b) : -1m; I(b) <+ ddt(d * V(b));
+  end
+  initial begin
+    #5 $display("%0t %.4f %.4f", $time, V(a), V(b));
+    #5 c = 2e-12; d = 2e-12;
+    $strobe("%0t %.4f %.4f", $time, V(a), V(b));
+    #5 $display("%0t %.4f %.4f", $time, V(a), V(b));
+  end
+endmodule
+//! print none
+//! time 0, 10p, 20n
+//! solve

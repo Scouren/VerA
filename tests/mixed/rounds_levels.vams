@@ -1,0 +1,16 @@
+//@ args: --run
+// The answer to one crossing throws the voltage over a second level, and the answer to that takes it back below both: each has happened once
+// (the tolerances say that the point is where the first level is, to the tick).
+// rounds: 30e-9 1e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_levels;
+  electrical a; real kick = 0; integer first = 0, second = 0;
+  analog V(a) <+ 0.1e9 * $abstime + kick;
+  always @(cross(V(a) - 1.0, 0, 1e-16, 1e-9)) begin first = first + 1; kick = 5; $display("%0t first %0d", $time, first); end
+  always @(cross(V(a) - 4.0, 0, 1e-16, 1e-9)) begin second = second + 1; kick = -3; $display("%0t second %0d", $time, second); end
+  initial #25 $display("%0t %0d %0d %.3f", $time, first, second, V(a));
+endmodule
+//! print none
+//! time 0, 10p, 30n
+//! solve

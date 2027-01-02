@@ -148,8 +148,10 @@ TEST(a_digital_file_refuses_by_name) {
               .contains(said));
   CHECK_EQ(out, std::string());
   CHECK(make("m.v", "module m(input a); endmodule\n", {"--emit=core"}, out).contains("--emit=core --digital"));
-  CHECK(make("m.vams", "module m; wire a; assign a = 1; endmodule\n", {"--emit=core", "--digital"}, out)
-            .contains("error[VA0902]"));
+  CHECK(make("m.va",
+             "`include \"disciplines.vams\"\nmodule m(a); inout a; electrical a; analog I(a) <+ V(a); endmodule\n",
+             {"-I", "stdlib", "--emit=core", "--digital"}, out)
+            .contains("it has no digital half"));
   CHECK(make("m.v", "module m(input a); endmodule\n", {"--emit=core", "--digital", "--values"}, out)
             .contains("make an object each"));
 
@@ -161,5 +163,60 @@ TEST(a_digital_file_refuses_by_name) {
   std::ifstream d(rule);
   const std::string files((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
   CHECK(files.contains("m.v") && files.contains("width.vh") && files.starts_with(text + ":"));
+  fs::remove_all(dir);
+}
+
+// What the halves of a mixed design are for a simulator: fields, states, and the lists that say which of them stand where.
+TEST(a_mixed_design_has_a_device_and_a_digital_file) {
+  namespace fs = std::filesystem;
+  const fs::path library = fs::path(VAMS_CONTRACT_HOST).parent_path() / "libvamscore.a",
+                 host = "tests/host/mixed_host.c";
+  const fs::path dir = fs::temp_directory_path() / ("vera_mixed_" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const auto text = [&](const std::string& source, std::vector<std::string> args, std::string& err) {
+    std::ofstream(dir / "m.vams") << "`timescale 1ns/1ps\n`include \"disciplines.vams\"\n" << source;
+    std::string out;
+    args.insert(args.end(), {"-w", "-I", "stdlib", "--emit=core", "--name=dut", (dir / "m.vams").string()});
+    runCompiler(parseArgs(args).value(), out, err);
+    return out;
+  };
+  std::string err;
+  // An x in a solution is an error of the run, if nobody has looked whether it is one (LRM 7.3.2).
+  const std::string asks =
+      "module m; electrical a; reg [3:0] d; real c; analog begin V(a) <+ d; c = 1; V(a) <+ c * ddt(V(a)); end\n"
+      "  initial #1 d = 4'b01x0; initial #2 d = 4; endmodule\n";
+  const std::string device = text(asks, {}, err), digital = text(asks, {"--digital"}, err),
+                    messages = text(asks, {"--messages"}, err);
+  CHECK_EQ(err, std::string());
+  CHECK(device.contains("@vera_v16_dut__layout = constant %core.layout { i32 16,"));
+  CHECK(digital.contains("@vera_v16_dut__digital = constant"));
+  CHECK(digital.contains("m.d[3:0]"));
+  if (fs::exists(library) && fs::exists(host)) {
+    std::string objects, error;
+    for (const auto& [name, ir] : {std::pair{"a", &device}, {"d", &digital}, {"s", &messages}}) {
+      std::ofstream(dir / (std::string(name) + ".o"), std::ios::binary)
+          << coreObject(*ir, *resolveTarget(CodegenOptions{}), 1, error);
+      objects += " '" + (dir / name).string() + ".o'";
+    }
+    CHECK_EQ(error, std::string());
+    CHECK_EQ(std::system(("cc -std=c11 -O1 -Iruntime -o '" + (dir / "host").string() + "' " + host.string() + objects +
+                          " '" + library.string() + "' -lm")
+                             .c_str()),
+             0);
+    CHECK(std::system(("'" + (dir / "host").string() + "' 3e-9 1e-9 > '" + (dir / "said").string() + "'").c_str()) !=
+          0);
+    std::ifstream said(dir / "said");
+    const std::string line((std::istreambuf_iterator<char>(said)), std::istreambuf_iterator<char>());
+    CHECK_EQ(line, "host: an x or z is used at 0\n");
+  }
+  // Without a digital half a device is what it was, and a design without an analog half has pins.
+  CHECK(text("module m(p); inout p; electrical p; analog I(p) <+ V(p); endmodule\n", {}, err)
+            .contains("@vera_v15_dut__layout"));
+  CHECK(text("module m(input a, output b); assign b = !a; endmodule\n", {"--digital"}, err)
+            .contains("@vera_v16_dut__digital"));
+  CHECK_EQ(err, std::string());
+  text("module m; electrical a; string s; analog begin V(a) <+ s == \"on\"; end initial s = \"on\"; endmodule\n", {},
+       err);
+  CHECK(err.contains("error[VA0908]") && err.contains("a string goes from one half of it to the other"));
   fs::remove_all(dir);
 }

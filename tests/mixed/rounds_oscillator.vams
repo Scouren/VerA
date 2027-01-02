@@ -1,0 +1,14 @@
+//@ args: --run
+// A relaxation oscillator: a ramp of 1 V/ns between two levels, and a digital half that turns the current round at each.
+// rounds: 49.5e-9 1e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_oscillator;
+  electrical a; reg up = 1; integer n = 0;
+  analog I(a) <+ 1p * ddt(V(a)) + (analysis("static") ? V(a) : up ? -1m : 1m);
+  always @(cross(V(a) - 2.0, 1)) begin up = 0; n = n + 1; $display("%0t down %0d %.3f", $time, n, V(a)); end
+  always @(cross(V(a) - 1.0, -1)) begin up = 1; n = n + 1; $display("%0t up %0d %.3f", $time, n, V(a)); end
+endmodule
+//! print none
+//! time 0, 10p, 49.5n
+//! solve

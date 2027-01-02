@@ -269,8 +269,8 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
     return std::unexpected(GpuGap{whole.error(), 0});
   // What a model waits for its own entry `watch` says, and its knots `noise_knots`; an event or a delay line would be the kernel's.
   const AmirModule::Core& waits = in.analog->core;
-  if (waits.jumped != kNone32 || !waits.delays.empty() || waits.fault != kNone32)
-    return std::unexpected(GpuGap{"the model has events or a delay line", 0});
+  if (waits.jumped != kNone32 || !waits.delays.empty() || waits.fault != kNone32 || waits.mixed)
+    return std::unexpected(GpuGap{"the model has events, a delay line or a digital half", 0});
   std::optional<AmirModule> own = withoutAsked(*in.analog);
   if (own) {
     DiagSink scratch(nullptr);

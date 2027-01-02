@@ -312,6 +312,48 @@ void keepDigitalOutputs(const MixedDesign& md, const std::vector<std::pair<std::
                 [&](const MixedLinks::Link& l) { return !assigned.contains(sigs[l.sig].second) || !found(l.sig); });
 }
 
+void coreHalf(Compilation& c, size_t module, DiagSink& sink) {
+  if (!c.mixed) return;
+  MixedLinks links;
+  std::vector<std::pair<std::string, std::string>> sigs;
+  mixedLinkPlan(c, module, links, sigs);
+  std::string out;
+  DiagSink elaboration(&c.options.diag);
+  DigitalAdapter digital(c, *c.mixed, out, elaboration, sigs, false,
+                         &links);  // (what it gives before anything has run)
+  if (!digital.ok()) return appendRebased(sink, elaboration.all(), c.sm, c.mixed->tokens);
+  keepDigitalOutputs(*c.mixed, sigs, [&](uint32_t sig) { return digital.found(sig); }, links);
+  AmirModule& m = c.amir.modules[module];
+  auto variableOf = [&](uint32_t cell) {
+    return static_cast<uint32_t>(
+        std::ranges::find_if(m.memory, [&](const auto& v) { return cell >= v.first && cell < v.first + v.count; }) -
+        m.memory.begin());
+  };
+  std::vector<CoreGiven> given;
+  bool text = false;
+  auto give = [&](const MixedLinks::Link& l, double standard) {
+    const uint32_t v = variableOf(l.cell), element = l.cell - m.memory[v].first;
+    std::string name(c.strings.str(m.memory[v].name));
+    if (m.memory[v].count > 1) name += "[" + std::to_string(element) + "]";
+    given.push_back({v, element, std::move(name), standard});
+    text = text || l.text;
+  };
+  for (const MixedLinks::Link& l : links.inputs) give(l, l.text ? 0.0 : valueOf(digital, l));
+  for (const MixedLinks::Link& l : links.flags) give(l, 0.0);
+  for (const auto* all : {&links.probes, &links.outputs, &links.events})
+    for (const MixedLinks::Link& l : *all) {
+      text = text || l.text;
+      if (const uint32_t v = variableOf(l.cell); !std::ranges::contains(m.core.told, v)) m.core.told.push_back(v);
+    }
+  if (given.empty() && m.core.told.empty() && !ownDigitalModel(c, std::string(c.strings.str(m.name)))) return;
+  if (text)
+    sink.report(DiagId::CoreRefused, DiagSpan{})
+        .arg(c.strings.str(m.name))
+        .arg("a string goes from one half of it to the other");
+  m.core.mixed = true, m.core.kept = links.latched;
+  coreGiven(m, given);
+}
+
 bool sharesDigital(const Compilation& c, const std::string& name) {
   for (size_t i = 0; i < c.amir.modules.size(); ++i) {
     if (c.strings.str(c.hir.modules[i].name) != name) continue;

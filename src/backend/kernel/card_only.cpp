@@ -296,6 +296,7 @@ std::unique_ptr<AmirModule> withoutIdleState(const AmirModule& m) {
     const AmirModule::MemoryVar& mv = m.memory[in.a];
     const Var& var = vars[in.a];
     if (mv.count != 1 || mv.type == Type::String || var.loads != 1 || var.stores > 1 ||
+        std::ranges::contains(m.core.told, in.a) ||
         (var.stores == 1 && (var.store < last || insts[var.store].b != kNone32)))
       continue;
     const uint32_t left = var.stores ? insts[var.store].c : i;  // what an evaluation leaves in it

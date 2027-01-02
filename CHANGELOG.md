@@ -29,7 +29,8 @@
 
 - `--emit=core --digital` writes a Verilog design as LLVM IR text, with a record of its pins and three entries: `open`, `turn`, `close`. The simulator calls `turn` at its accepted points and
   learns what the pins are and when something digital happens next. It links with `libvamscore.a`, one object with the digital kernel, by any C compiler ([docs/core-mixed.md](docs/core-mixed.md)).
-  The digital half of a Verilog-AMS design is to come the same way.
+- A Verilog-AMS design is a device and a digital file: `--emit=core` gives the analog half, whose digital values are fields and whose probes and events for the digital half are states, and `--digital` the
+  other one with the lists that say which. Such a device has the interface version 16; all others are what they were.
 
 **`--emit=core` has interface version 15**
 

@@ -143,6 +143,9 @@ done
 py tools/expression_fuzz.py --vera "$dir/vera" --seeds 1..40 -j "$jobs"   # analog against digital
 py tools/kernel_fuzz.py --vera-test "$dir/vera-test" --seeds 1..12     # kernels against the interpreter, at the edges
 py tools/analog_fuzz.py --vera "$dir/vera" --seeds 1..8                # compiled circuits against --run
+if command -v clang-23 > /dev/null; then   # (it reads the text that LLVM 23 writes)
+  py tools/mixed_fuzz.py --vera "$dir/vera" --cc clang-23 --seeds 1..24 -j "$jobs"   # devices of mixed designs in a simulator of their own
+fi
 
 echo "== fuzz smoke (tests/fuzz/)"
 t "$dir/vera-fuzz-smoke" --root . --iterations 3000

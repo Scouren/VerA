@@ -1,0 +1,134 @@
+ first, hold 0xx0000x01
+       clean 1111111111
+       clean 0000000000
+       setup x1x1111x11
+       clean 1111111111
+       clean 0000000000
+        hold 0xx0000x01
+       clean 0000000000
+    recovery 111x111111
+       clean 1111111111
+     removal 0000x00001
+       clean 1111111111
+       clean 0000000000
+       width 11111x1111
+       clean 1111111111
+       clean 0000000000
+      period 111111x111
+       clean 1111111111
+       clean 0000000000
+       latch 000000000x
+       clean 0000000000
+       clean 1111111111
+22 good 0 bad
+--- diagnostics ---
+warning[VA1201]: timing violation of `$setup` in digital_timing_checks_notify.u9 at time 145
+  --> tests/run/digital_timing_checks_notify.v:15:81
+   |
+15 | module c_setup(output q, input d, c, r);    reg n; ff u(q, d, c, r, n); specify $setup(d, posedge c, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in digital_timing_checks_notify.u8 at time 41
+  --> tests/run/digital_timing_checks_notify.v:16:81
+   |
+16 | module c_hold(output q, input d, c, r);     reg n; ff u(q, d, c, r, n); specify $hold(posedge c, d, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in digital_timing_checks_notify.u8 at time 241
+  --> tests/run/digital_timing_checks_notify.v:16:81
+   |
+16 | module c_hold(output q, input d, c, r);     reg n; ff u(q, d, c, r, n); specify $hold(posedge c, d, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u7 at time 41
+  --> tests/run/digital_timing_checks_notify.v:17:81
+   |
+17 | module c_both(output q, input d, c, r);     reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u7 at time 145
+  --> tests/run/digital_timing_checks_notify.v:17:81
+   |
+17 | module c_both(output q, input d, c, r);     reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u7 at time 241
+  --> tests/run/digital_timing_checks_notify.v:17:81
+   |
+17 | module c_both(output q, input d, c, r);     reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$recovery` in digital_timing_checks_notify.u6 at time 310
+  --> tests/run/digital_timing_checks_notify.v:18:81
+   |
+18 | module c_recovery(output q, input d, c, r); reg n; ff u(q, d, c, r, n); specify $recovery(negedge r, posedge c, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$removal` in digital_timing_checks_notify.u5 at time 381
+  --> tests/run/digital_timing_checks_notify.v:19:81
+   |
+19 | module c_removal(output q, input d, c, r);  reg n; ff u(q, d, c, r, n); specify $removal(negedge r, posedge c, 2, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$width` in digital_timing_checks_notify.u4 at time 486
+  --> tests/run/digital_timing_checks_notify.v:20:81
+   |
+20 | module c_width(output q, input d, c, r);    reg n; ff u(q, d, c, r, n); specify $width(posedge c, 3, 0, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$period` in digital_timing_checks_notify.u3 at time 600
+  --> tests/run/digital_timing_checks_notify.v:21:81
+   |
+21 | module c_period(output q, input d, c, r);   reg n; ff u(q, d, c, r, n); specify $period(posedge c, 12, n); endspecify endmodule
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setup` in digital_timing_checks_notify.u2 at time 145
+  --> tests/run/digital_timing_checks_notify.v:22:88
+   |
+22 | module c_two(output q, input d, c, r);      reg n, m; ff2 u(q, d, c, r, n, m); specify $setup(d, posedge c, 2, n); $hold(posedge c, d, 2, m); endspecify endmodule
+   |                                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in digital_timing_checks_notify.u2 at time 41
+  --> tests/run/digital_timing_checks_notify.v:22:116
+   |
+22 | module c_two(output q, input d, c, r);      reg n, m; ff2 u(q, d, c, r, n, m); specify $setup(d, posedge c, 2, n); $hold(posedge c, d, 2, m); endspecify endmodule
+   |                                                                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$hold` in digital_timing_checks_notify.u2 at time 241
+  --> tests/run/digital_timing_checks_notify.v:22:116
+   |
+22 | module c_two(output q, input d, c, r);      reg n, m; ff2 u(q, d, c, r, n, m); specify $setup(d, posedge c, 2, n); $hold(posedge c, d, 2, m); endspecify endmodule
+   |                                                                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u1 at time 41
+  --> tests/run/digital_timing_checks_notify.v:23:81
+   |
+23 | module c_silent(output q, input d, c, r);   reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2); endspecify endmodule  // (nobody turns n)
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u1 at time 145
+  --> tests/run/digital_timing_checks_notify.v:23:81
+   |
+23 | module c_silent(output q, input d, c, r);   reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2); endspecify endmodule  // (nobody turns n)
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u1 at time 241
+  --> tests/run/digital_timing_checks_notify.v:23:81
+   |
+23 | module c_silent(output q, input d, c, r);   reg n; ff u(q, d, c, r, n); specify $setuphold(posedge c, d, 2, 2); endspecify endmodule  // (nobody turns n)
+   |                                                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u0 at time 0
+  --> tests/run/digital_timing_checks_notify.v:24:78
+   |
+24 | module c_latch(output q, input d, g);       reg n; la u(q, d, g, n); specify $setuphold(negedge g, d, 2, 2, n); endspecify endmodule
+   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning[VA1201]: timing violation of `$setuphold` in digital_timing_checks_notify.u0 at time 715
+  --> tests/run/digital_timing_checks_notify.v:24:78
+   |
+24 | module c_latch(output q, input d, g);       reg n; la u(q, d, g, n); specify $setuphold(negedge g, d, 2, 2, n); endspecify endmodule
+   |                                                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `tests/run/digital_timing_checks_notify.v`: 18 warnings
+$finish in digital_timing_checks_notify at time 790 (time unit 1ns)

@@ -524,8 +524,9 @@ void Kernel::takeCyclePlace(uint32_t first) {
       cycle.hasTurn ? due.head
                     : static_cast<uint32_t>(std::find_if(due.items + due.head, due.items + due.size, isIt) - due.items);
   if (at == due.size) return;  // (it has no event, or is for a later time; or nothing is left)
+  const uint32_t ahead = at - due.head;  // (the list may move its events to make room)
   for (uint32_t i = first; i < first + n; ++i) due.push() = later.items[i];
-  std::rotate(due.items + at, due.items + due.size - n, due.items + due.size);
+  std::rotate(due.items + due.head + ahead, due.items + due.size - n, due.items + due.size);
   later.size = first;
 }
 

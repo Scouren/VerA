@@ -204,8 +204,11 @@ struct Mixed : RunnerCore {
     return lines;
   }
 
+  // By how many ticks two times may differ that are meant to be one: never a tick, however long the run is.
+  static double hair(double ticks) { return std::min(1e-12 * std::fabs(ticks) + 1e-9, 0.5); }
   uint64_t tickAtOrBefore(double t) const {
-    double k = std::floor(t / tick * (1 + 1e-12) + 1e-9);
+    const double ticks = t / tick;
+    double k = std::floor(ticks + hair(ticks));
     return k < 0 ? 0 : static_cast<uint64_t>(k);
   }
   uint64_t tickNear(double t) const {
@@ -216,7 +219,7 @@ struct Mixed : RunnerCore {
     // a whole number of ticks: 27 ns is 27.0e-9 (LRM 7.3.6.2), not 27 * 1e-9
     const double perSecond = std::round(1.0 / tick);
     double t = tick < 1.0 ? static_cast<double>(k) / perSecond : static_cast<double>(k) * tick;
-    return std::fabs(t - target) <= 1e-12 * std::fabs(target) ? target : t;
+    return std::fabs(t - target) <= std::min(1e-12 * std::fabs(target), 0.5 * tick) ? target : t;
   }
   // LRM 8.4.3.2: a probe a digital process reads that changed at a solution: the monitor
   // events of that time see it, also where nothing digital happens (an empty slot).

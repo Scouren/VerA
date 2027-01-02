@@ -31,7 +31,10 @@ TEST(a_c_host_drives_digital_files) {
        "`timescale 1ns/1ps\nmodule count(input clk, input [7:0] d, output reg q, output reg [7:0] sum);\n"
        "  initial begin q = 0; sum = 0; end\n"
        "  always @(posedge clk) begin q <= ~q; sum <= sum + d; $display(\"%m %0t %b %d\", $time, q, sum); end\n"
-       "  always @(negedge q) #3 sum <= sum ^ 8'h55;\nendmodule\n"}};
+       "  always @(negedge q) #3 sum <= sum ^ 8'h55;\nendmodule\n"},
+      {"big",
+       "module big(input clk, output reg q); reg [63:0] m [0:999999];\n"
+       "  initial begin q = 0; m[5] = 1; end always @(posedge clk) q <= ~q ^ m[5][1]; endmodule\n"}};
   const fs::path dir = fs::temp_directory_path() / ("vera_turn_" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string objects;
@@ -73,22 +76,18 @@ TEST(a_c_host_drives_digital_files) {
   CHECK(text.contains("2000 instances on 8 threads: as one by one"));
 
   // A simulator in C++, with a C++ library of its own in it: the one of libvamscore.a is not to be seen.
-  const std::string user = (dir / "user.cpp").string();
-  std::ofstream(user) << "#include <cstdio>\n#include <memory>\n#include <regex>\n#include <sstream>\n"
-                         "static const auto said = [] {\n"
-                         "  std::ostringstream s; s << *std::make_shared<double>(2.5) << std::regex_match(\"a1\", "
-                         "std::regex(\"[a-z]\\\\d\"));\n"
-                         "  return std::puts(s.str().c_str());\n}();\n";
-  for (const std::string flags : {"", "-static-libstdc++ -static-libgcc "}) {
-    CHECK_EQ(run("cc -std=c11 -O1 -Iruntime -c -o '" + program + ".o' " + host.string() + " && c++ " + flags + "-o '" +
-                     program + "' '" + user + "' '" + program + ".o'" + objects + " '" + library.string() +
-                     "' -lm -lpthread",
-                 linker),
-             0);
-    CHECK_EQ(linker, std::string());
-    CHECK_EQ(run("'" + program + "'", text), 0);
-    CHECK(text.starts_with("2.51\n") && text.contains("2000 instances on 8 threads: as one by one"));
-  }
+  std::vector<std::string> linkers{""};
+  if (std::system("command -v ld.lld > /dev/null") == 0) linkers.push_back("-fuse-ld=lld ");
+  for (const std::string& with : linkers)
+    for (const std::string flags : {"", "-static-libstdc++ -static-libgcc "}) {
+      CHECK_EQ(run("c++ -std=c++17 -O1 -Iruntime " + with + flags + "-o '" + program + "' tests/host/turn_cxx.cpp '" +
+                       (dir / "big.o").string() + "' '" + library.string() + "' -lm",
+                   linker),
+               0);
+      CHECK_EQ(linker, std::string());
+      CHECK_EQ(run("'" + program + "'", text), 0);
+      CHECK_EQ(text, std::string("2.5 1 an exception of the host: and the library's, beside it\n"));
+    }
   CHECK_EQ(run("nm --defined-only -g '" + library.string() +
                    "' | grep -vE '^$|:$| [TR] (vd_|vams_turn|_ZN4vams3dig10ProgramAbi)'",
                text),

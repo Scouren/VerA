@@ -22,7 +22,8 @@ bool same(double a, double b) {
 
 class Turn final : public KernelHalf {
  public:
-  Turn(const vams_core_digital& digital, ProgramKernel* kernel, const char* path) : d(digital), k(kernel) {
+  Turn(const vams_core_digital& digital, std::unique_ptr<ProgramKernel> kernel, const char* path)
+      : d(digital), k(std::move(kernel)) {
     k->fio.toStdout = [this](std::string_view s) {
       record(VAMS_CORE_TURN_PRINTED, s);
     };
@@ -326,10 +327,12 @@ class Turn final : public KernelHalf {
 using vams::dig::Turn;
 
 extern "C" {
-void* vams_turn_open(const vams_core_digital* digital, const char* path) {
-  vams::dig::ProgramKernel* const k =
-      vams::dig::makeKernel(static_cast<const vams::dig::vd_program*>(digital->program));
-  return k ? new Turn(*digital, k, path) : nullptr;
+void* vams_turn_open(const vams_core_digital* digital, const char* path) try {
+  std::unique_ptr<vams::dig::ProgramKernel> k(
+      vams::dig::makeKernel(static_cast<const vams::dig::vd_program*>(digital->program)));
+  return k ? new Turn(*digital, std::move(k), path) : nullptr;
+} catch (const std::bad_alloc&) {  // the caller may be in C
+  return nullptr;
 }
 void vams_turn(void* instance, vams_core_turn* t) {
   static_cast<Turn*>(instance)->turn(*t);

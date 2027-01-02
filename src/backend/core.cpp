@@ -35,6 +35,8 @@
 #include "kernel/deps.h"
 #include "llvm_unit.h"
 #include "vams/base/hash.h"
+#include "vams/ir/control_deps.h"
+#include "vams/ir/observers.h"
 #include "vams/ir/runtime_calls.h"
 #include "vams/sim/device.h"
 #include "vams/sim/format.h"
@@ -561,12 +563,28 @@ static bool rejects(const AmirModule& m) {
   });
 }
 
-// Whether the model asks how many devices stand side by side: then that many are not one with that multiplier.
+// vams_core_layout.copies, the other way round: whether the model goes by how many devices stand side by side, in anything but the output
+// variables and the texts. Then that many are not one with that multiplier.
 static bool readsMultiplier(const AmirModule& m) {
-  return std::ranges::any_of(m.body.insts, [](const ir::Inst& in) {
+  const std::vector<ir::Inst>& insts = m.body.insts;
+  auto reads = [](const ir::Inst& in) {
     return (static_cast<AOp>(in.op) == AOp::CallN || static_cast<AOp>(in.op) == AOp::SysQuery) &&
            static_cast<Builtin>(in.a) == Builtin::Mfactor && in.b == kNone32;
-  });
+  };
+  if (std::ranges::none_of(insts, reads)) return false;
+  // All that has an effect, and with it what it reads; the branches are kept anyway. Not a variable that nothing of that loads.
+  const std::vector<uint8_t> written = storedFirst(m);
+  std::vector<uint8_t> kept(insts.size(), 0);
+  for (uint32_t i = 0; i < insts.size(); ++i) {
+    const ir::Inst& in = insts[i];
+    const AOp op = static_cast<AOp>(in.op);
+    if (op == AOp::Load || op == AOp::Store)
+      kept[i] = in.b != kNone32 || m.core.asked(in.a) || (m.memory[in.a].retained && !written[in.a]);
+    else
+      kept[i] = !(kAmirOps[in.op].flags & ir::Pure) && !reads(in) && !onlyPrints(in);
+  }
+  const std::optional<AmirModule> does = onlyWith(m, std::vector<uint8_t>(insts.size(), 0), kept);
+  return !does || std::ranges::any_of(does->body.insts, reads);
 }
 
 // vams_core_layout.remembers, by what the variables that carry something from one point to the next can reach: a value, or what

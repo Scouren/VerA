@@ -1212,6 +1212,51 @@ TEST(a_core_device_rejects_an_iterate) {
   }
 }
 
+// One device with a multiplier beside that many of one: where the model reads the multiplier for nothing but what it shows, they are the same.
+TEST(a_core_device_says_whether_it_is_many_side_by_side) {
+  struct Case {
+    const char *name, *body;
+    int copies;
+  };
+  for (const Case& c : {
+           Case{"reads_none", "", 1},
+           {"shows", "shown = sqrt(4e-18 / $mfactor); $strobe(\"%g of %g\", shown, $mfactor);", 1},
+           {"through_another", "x = 2.0 * $mfactor; shown = x + V(a, c);", 1},
+           {"in_a_current", "I(a, c) <+ 1e-12 / $mfactor * V(a, c);", 0},
+           {"in_a_shown_current", "shown = 1e-12 / $mfactor; I(a, c) <+ shown * V(a, c);", 0},
+           {"in_a_charge", "I(a, c) <+ ddt(1e-12 * sqrt($mfactor) * V(a, c));", 0},
+           {"in_noise", "I(a, c) <+ white_noise(1e-20 / $mfactor);", 0},
+           {"decides", "if ($mfactor > 1.5) I(a, c) <+ 1.0;", 0},
+           {"decides_what_it_shows", "if ($mfactor > 1.5) shown = 1.0;", 0},  // (a branch is not looked behind)
+           {"in_its_state", "x = x + $mfactor; shown = x;", 0},
+           {"in_its_step", "$bound_step(1n * $mfactor);", 0},
+           {"in_a_limit", "I(a, c) <+ 1e-14 * limexp($limit(V(a, c), \"pnjlim\", 0.026, 0.6 / $mfactor) / 0.026);", 0},
+           {"as_an_index", "for (i = 0; i < 2; i = i + 1) y[i] = i; i = $mfactor; shown = y[i];", 0},
+           {"as_a_reason_to_stop", "if ($mfactor > 3) $fatal(0, \"too many\");", 0},
+           {"as_an_error", "if ($mfactor > 3) $error(\"too many\");", 0},
+       }) {
+    Core d(c.name,
+           std::string("module ") + c.name +
+               R"((a, c); inout a, c; electrical a, c; (* desc = "shown", units = "V" *) real shown;
+    real x; real y[0:1]; integer i;
+    analog begin I(a, c) <+ 1e-3 * V(a, c) + ddt(1e-12 * V(a, c)) + white_noise(1e-20, "thermal"); )" +
+               c.body + " end endmodule",
+           "", {"--values"});
+    if (!d.at) return;
+    d.finish();
+    if (int(d.at->copies) != c.copies) ut::fail(__FILE__, __LINE__, std::string(c.name) + ": copies");
+    if (!c.copies) continue;
+    for (const auto& [entry, outputs, scaled] :
+         {std::tuple{"linearize", d.at->linearize_count, d.at->linearize_count}, {"noise", 2u, 1u}}) {
+      const std::vector<double> one = d.one(entry, {0.7, 0.1, 1.0}, outputs),
+                                four = d.one(entry, {0.7, 0.1, 4.0}, outputs);
+      for (uint32_t k = 0; k < outputs; ++k) CHECK_EQ(four[k], (k < scaled ? 4.0 : 1.0) * one[k]);
+    }
+    if (std::string_view(c.name) == "shows")  // ... and in `values` it is that of all four
+      CHECK(d.one("values", {0.7, 0.1, 1.0}, 1)[0] == 2e-9 && d.one("values", {0.7, 0.1, 4.0}, 1)[0] == 1e-9);
+  }
+}
+
 TEST(a_core_device_gives_a_table_of_noise) {
   for (const bool log : {false, true}) {
     const std::string name = log ? "tabled_log" : "tabled_lin";

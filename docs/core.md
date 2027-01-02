@@ -57,7 +57,9 @@ finite, for that took small devices a fifth of their time; in a kernel one poten
 * **Set by name**, letters of any case: `set` parameters, their aliases and the elements of parameter arrays (`c[3]`, also as `cZ5b3Z5d`); `set_simparam` what `$simparam` reads, also in a parameter's default, and `$temperature` in kelvin. Status 1 there: the
   model does not ask for it. Before the simulator says otherwise: 300.15 K, `gmin` 1e-12, `tnom` 27, `reltol` 1e-3, `abstol` 1e-12, `vntol` 1e-6.
 * **`unknown_names`**: a net's name, `flow(a,b)` of a branch whose flow is an unknown, `ddt0` of a derivative that is no charge of a node, `absdelay0` of a delay line.
-* **`copies`**: 1 where one device with an `mfactor` of m is m devices side by side, its inner unknowns too; 0 where the model reads `$mfactor`.
+* **`copies`**: 1 where one device with an `mfactor` of m is m devices side by side, its inner unknowns too: in its currents, charges and noise, in what `accept`, `limit` and `watch` say of it and in its
+  flags. Not in what it shows: an output variable or a text of the source that reads `$mfactor` (the noise referred to the input, in PSP) is in `values` and `say` that of all m together, where m devices would
+  show one's each. 0 where the model reads `$mfactor` for anything else, or branches by it.
 * **`rejects`**: 1 where the source can call `$discontinuity(-1)` (LRM 9.17.1) with some card, by which a model says that this iterate is no solution: `linearize` and `linearize_static` then return the flag 4. A model that
   limits by itself does it, with currents that are not those of the given potentials but, say, of the tangent at a limited one. A simulator that does not look accepts such a point as soon as its steps are small, and nothing
   tells of the wrong answer. The flags are one word for the chunk: evaluate an element alone to know whose it is. With 0 nobody has to read them for that; what `$limit` does is the business of `limit`, not of this byte.

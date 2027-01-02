@@ -1,0 +1,17 @@
+x at 0
+0 at 2000
+1 at 27000
+0 at 47000
+1 at 57000
+0 at 77000
+1 at 107000
+0 at 127000
+1 at 137000
+0 at 147000
+1 at 167000
+0 at 177000
+1 at 187000
+0 at 217000
+100 good 0 bad, 51 changes
+--- diagnostics ---
+$finish in digital_udp_settles_first at time 1022 (time unit 1ns)

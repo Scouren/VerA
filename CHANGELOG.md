@@ -14,6 +14,8 @@
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
 - A compiled program could let a flip-flop that is a primitive (a cell of a library) take the data of behind the clock edge: beside clocked registers with `<= #1` and others without, where something
   waits for the data and the reset comes from a register. In releases too; `vera --run` was right.
+- A clock that the design or the bench divides with `<=` took the output of a flip-flop that is a primitive without a delay (a cell of a library) as it was before the edge, over a buffer, and
+  where somebody watches that output (`$monitor`, `@(...)`). Such a cell gives it at once, before any `<=`. `vera --run` and programs, in releases too.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.

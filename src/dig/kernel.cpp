@@ -108,6 +108,7 @@ LogicVec Kernel::writtenValue(const Event& ev) const {
 }
 
 void Kernel::nbaWrite(const Event& ev) {
+  if (plan.ofCell(ev.a)) planRun.cellsMoved = true;
   if (ev.width) return writeNarrow(ev.a, ev.b, ev.lo, ev.width, {ev.x, ev.y});
   writeBits(ev.a, ev.b, ev.lo, wideValues.values[ev.x]);
   wideValues.free.push_back(static_cast<uint32_t>(ev.x));
@@ -1492,9 +1493,30 @@ void Kernel::resolveNets(const std::vector<uint32_t>& changedDrivers) {
   }
 }
 
+// Who runs next was woken when registers of primitives had been written (Plan::cells): the logic behind them settles first, also what is
+// evaluated by events of its own. Any order of the active events is one of the standard's (11.4.2).
+void Kernel::settleCells() {
+  planRun.cellsMoved = false;
+  EventQueue<Event>::List& due = sched.list(now);
+  std::vector<Event> first;
+  do {
+    first.clear();
+    uint32_t left = due.head;
+    for (uint32_t i = due.head; i < due.size; ++i)
+      due.items[i].evaluates() ? first.push_back(due.items[i]) : void(due.items[left++] = due.items[i]);
+    due.size = left;
+    if (due.done()) due.clear();
+    for (const Event& ev : first)
+      if (!finished) execute(ev);
+  } while (!first.empty() && !finished);
+  if (planRun.sweepQueued) sweepEvent();
+}
+
 // ---- the main loop ------------------------------------------------------------------------------------
 void Kernel::execute(const Event& ev) {
   const bool reader = ev.kind == Event::Resume || ev.kind == Event::RunExact || ev.kind == Event::Strobe;
+  if (planRun.cellsMoved && (reader || ev.kind == Event::RunGroup)) [[unlikely]]
+    settleCells();
   // A thread finds the combinational logic settled: of the orders 11.4.2 allows, the one in
   // which nobody sees logic halfway (what somebody waits for goes step by step: Plan::queuedUnits).
   // So does a group whose clock comes from that logic (step_order.h).

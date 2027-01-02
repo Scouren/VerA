@@ -808,6 +808,8 @@ struct Kernel : elab::ExprEval {
     uint32_t unarmed = 0;                      // processes that have not started
     uint32_t starting = 0;                     // RunMember events that are queued
     bool sweepQueued = false, inSweep = false;
+    bool cellsMoved =
+        false;  // a register of a primitive has been written, and nobody has been run since (Kernel::settleCells)
     Thread* thread = nullptr;  // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
@@ -1272,6 +1274,7 @@ struct Kernel : elab::ExprEval {
   void checkWaiter(uint32_t wid);
   void scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
+  void settleCells();
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);

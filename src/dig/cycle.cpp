@@ -382,6 +382,11 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
       (f.kind == vd_field::Memory && cycle.comps[comp].unknown) || (f.kind == vd_field::Reg && c.flow) ? &f + 1
                                                                                                        : nullptr;
   const uint8_t* tile = cycle.state + cycle.comps[comp].at + size_t(lane / c.tileLanes) * c.tileBytes;
+  const auto told = [&](uint32_t obj, const Change& change) {
+    if (!tell) return;
+    if (plan.ofCell(obj)) planRun.cellsMoved = true;
+    markReaders(obj, change);
+  };
   if (f.kind == vd_field::Bits) {
     const uint64_t v = readElem(tile, f, c.tileLanes, 0, lane % c.tileLanes);
     for (uint32_t b = 0; b < f.depth; ++b) {
@@ -389,7 +394,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
       if (cell.a()[0] == (v >> b & 1) && !cell.b()[0]) continue;
       cell.a()[0] = v >> b & 1;
       cell.b()[0] = 0;
-      if (tell) markReaders(f.objs[size_t(lane) * f.depth + b], {0, 0, 1});
+      told(f.objs[size_t(lane) * f.depth + b], {0, 0, 1});
     }
     return;
   }
@@ -400,7 +405,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
     if (!std::memcmp(cell.a(), a, f.bytes) && !std::memcmp(cell.b(), b, f.bytes)) continue;
     std::memcpy(cell.a(), a, f.bytes);
     std::memcpy(cell.b(), b, f.bytes);
-    if (tell) markReaders(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]]});
+    told(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]]});
   }
   for (uint32_t r = 0; !wide(f) && r < f.depth; ++r) {
     uint64_t a = readElem(tile, f, c.tileLanes, r, lane % c.tileLanes),
@@ -410,7 +415,7 @@ void Kernel::settleLane(uint32_t comp, uint32_t field, uint32_t lane, bool tell)
     if (!diff) continue;
     cell.a()[0] = a;
     cell.b()[0] = b;
-    if (tell) markReaders(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]], 0, diff});
+    told(f.objs[lane], {f.slots[lane] + r - staticSlot_[f.objs[lane]], 0, diff});
   }
 }
 

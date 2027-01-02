@@ -723,7 +723,9 @@ void Planner::rewrite() {
   known.resize(k.exprs.size(), -1);
   splitVectors(w);
   edgeNets(w);
+  p.cells = static_cast<uint32_t>(k.objects.size());
   dropGates(lowerUdps(k, w));
+  p.cellsEnd = static_cast<uint32_t>(k.objects.size());
   known.resize(k.exprs.size(), -1);
   const size_t assigns = routines ? k.assigns.size() : 0;
   for (uint32_t i = 0; i < assigns; ++i) {

@@ -97,7 +97,8 @@ void fields(A&, MonitorState& m, Fn&& f) {
 template <class A, class Fn>
 void fields(A&, Kernel::PlanRun& r, Fn&& f) {
   MEMBERS[dirty, armed, sweepDirty, ran, unran, memberArmed, queued, armedMembers, serial, last, unarmed, starting,
-          sweepQueued, inSweep, thread] = r;  // (nobody is in a sweep where a thread calls $save)
+          sweepQueued, inSweep, cellsMoved, thread] =
+      r;  // (nobody is in a sweep where a thread calls $save, and before it ran cells have settled)
   F(dirty, armed, sweepDirty, ran, unran, memberArmed, queued, armedMembers, serial, last, unarmed, starting,
     sweepQueued);
 }
@@ -497,7 +498,7 @@ struct State {
     // A program must find in a state of --run what it asks before a component enters (enterCycles), though --run never asks: that a
     // variable of an `always @*` block is a function of what the block reads, but for planRun.dirty, planRun.ran, overrides, afterForce_.
 #if defined(__GLIBCXX__) && defined(__x86_64__) && !defined(_GLIBCXX_DEBUG)
-    static_assert(sizeof(Kernel) == 41096);
+    static_assert(sizeof(Kernel) == 41104);
 #endif
     part(1, [&] { tables(); });
     part(2, [&] { values(); });

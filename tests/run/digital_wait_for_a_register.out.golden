@@ -1,0 +1,9 @@
+85 first 7: 160
+115 run 0: 233, last 248
+235 run 1: 9, last 112
+355 run 2: 41, last 104
+475 run 3: 73, last 224
+505 phase 3 sum 123
+505 n 13 173, seen 0
+--- diagnostics ---
+$finish in digital_wait_for_a_register at time 505 (time unit 1ns)

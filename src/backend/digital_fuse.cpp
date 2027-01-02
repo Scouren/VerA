@@ -647,7 +647,6 @@ void Fuse::sweep() {
 
 Fuse::Moved Fuse::moved(const Look& l) {
   LLVMValueRef cell = g.cellOf(l.obj);
-  g.xp = &e;
   Moved m{Val{get(x.i64, cell), get(x.i64, g.at(cell, 8))}, g.ex(img.assigns[img.plan.units[l.unit].id].expr), nullptr};
   m.changed = nz(Or(LLVMBuildXor(B(), m.was.a, m.is.a, ""), LLVMBuildXor(B(), m.was.b, m.is.b, "")));
   return m;
@@ -802,6 +801,8 @@ LLVMValueRef Fuse::make() {
   to(entry);
   next = block("next"), save = block("save"), item = block("item"), quit = block("quit");
   g.openExpress(e);  // (its blocks: none)
+  g.xp =
+      &e;  // from here on a variable that it writes is the one it holds, not the one in memory: also in the condition of a `wait`
   act = g.slotOf(x.ptr, "act"), nba = g.slotOf(x.ptr, "nba"), head = g.slotOf(x.i32, "head"),
   tail = g.slotOf(x.i32, "tail"), nbaTail = g.slotOf(x.i32, "nbatail");
   sweepQueued = g.slotOf(x.i32, "sweep"), cycleQueued = g.slotOf(x.i32, "cycle"),
@@ -981,7 +982,6 @@ void Fuse::advance() {
 
 void Fuse::body(Task& t) {
   const std::vector<dig::Instr>& ins = img.codes[t.code].ins;
-  g.xp = &e;
   to(t.start);
   const bool member = t.target != kNone32 && t.target >= kMember;
   if (!member) delayed() ? logicPasses() : settleIfAsked();

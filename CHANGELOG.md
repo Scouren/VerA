@@ -18,6 +18,8 @@
   where somebody watches that output (`$monitor`, `@(...)`). Such a cell gives it at once, before any `<=`. `vera --run` and programs, in releases too.
 - A compiled program could pass over a block behind a primitive without a delay (`always @(p) h = r;`, `p` the output of such a flip-flop, `r` a register that the list leaves out): `h` kept its old
   value. In releases too; `vera --run` was right.
+- A compiled program never went on behind a `wait (...)` that names a register of the design itself (`wait (u.done);`, `wait (count == 5);`), not over a port or wire, where that register and others
+  are written in different `always` blocks. In releases too; `vera --run` was right, and so were `@(...)` and a `wait` for a net.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.

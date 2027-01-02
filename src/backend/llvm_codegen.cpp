@@ -10,6 +10,10 @@
 #include <format>
 #include <mutex>
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
 #include "../../runtime/vams_device.h"
 #include "vams/base/pair_table.h"
 #include "descriptor.h"
@@ -83,20 +87,25 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
   unsigned major = 0, minor = 0, patch = 0;
   LLVMGetVersion(&major, &minor, &patch);
   t.llvmVersion = std::format("{}.{}.{}", major, minor, patch);
-  if (o.cpu == "native") {
+  const size_t comma = o.cpu.find(',');
+  t.cpu = o.cpu.substr(0, comma);
+  std::string known;  // EXTEND(target): vector capabilities of other named CPUs
+  if (t.cpu.empty() || t.cpu == "native") {
     t.cpu = takeMessage(LLVMGetHostCPUName());
-    t.features = takeMessage(LLVMGetHostCPUFeatures());
-    auto has = [&](std::string_view f) {
-      return ("," + t.features + ",").find("," + std::string(f) + ",") != std::string::npos;
-    };
-    t.avx2 = has("+avx2");
-    t.avx512 = has("+avx512f") && has("+avx512dq") && has("+avx512vl");
-    t.fma = has("+fma");
-  } else {
-    t.cpu = o.cpu;  // EXTEND(target): vector capabilities of other named CPUs
-    t.avx512 = o.cpu == "x86-64-v4";
-    t.avx2 = t.fma = t.avx512 || o.cpu == "x86-64-v3";
+    known = t.features = takeMessage(LLVMGetHostCPUFeatures());
+  } else if (t.cpu == "x86-64-v3" || t.cpu == "x86-64-v4") {
+    known = t.cpu == "x86-64-v3" ? "+avx2,+fma" : "+avx2,+fma,+avx512f,+avx512dq,+avx512vl";
   }
+  if (comma != std::string::npos) {
+    t.features += (t.features.empty() ? "" : ",") + o.cpu.substr(comma + 1);
+    known += o.cpu.substr(comma);
+  }
+  auto has = [all = "," + known + ","](const std::string& f) {  // what is said last of it holds, as in LLVM
+    const size_t on = all.rfind(",+" + f + ","), off = all.rfind(",-" + f + ",");
+    return on != std::string::npos && (off == std::string::npos || on > off);
+  };
+  t.avx2 = has("avx2"), t.fma = has("fma");
+  t.avx512 = has("avx512f") && has("avx512dq") && has("avx512vl");
   if (t.triple.starts_with("aarch64") || t.triple.starts_with("arm64")) t.fma = true;
   LLVMTargetRef target = nullptr;
   char* message = nullptr;
@@ -107,6 +116,30 @@ std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& o) {
   if (t.vectorWidth != 2 && t.vectorWidth != 4 && t.vectorWidth != 8)
     return std::unexpected(std::format("--vector-width must be 2, 4 or 8 (got {})", t.vectorWidth));
   return t;
+}
+
+// Of a processor or a feature that it does not know LLVM tells standard error alone. It goes on without the feature, and without the
+// processor it ends the process, or compiles for the plainest one.
+std::string targetError(const CodegenOptions& o) {
+  if (o.cpu.empty() || o.cpu == "native") return {};
+  const auto target = resolveTarget(o);
+  if (!target) return target.error();
+  std::string error, said;
+  const int before = ::fcntl(2, F_DUPFD_CLOEXEC, 3), file = ::memfd_create("vera", MFD_CLOEXEC);
+  if (before >= 0 && file >= 0 && ::dup2(file, 2) == 2) {
+    if (LLVMTargetMachineRef tm = targetMachine(*target, LLVMCodeGenLevelDefault, error)) LLVMDisposeTargetMachine(tm);
+    ::dup2(before, 2);
+    said.resize(static_cast<size_t>(std::max<off_t>(::lseek(file, 0, SEEK_END), 0)));
+    said.resize(static_cast<size_t>(std::max<ssize_t>(::pread(file, said.data(), said.size(), 0), 0)));
+  }
+  if (before >= 0) ::close(before);
+  if (file >= 0) ::close(file);
+  const size_t end = said.find("' is not a recognized "), begin = said.rfind('\'', end == 0 ? 0 : end - 1);
+  if (end == std::string::npos || begin >= end) return error;
+  return std::format("--target-cpu={}: LLVM {} knows no {} `{}` for {} (`x86-64-v3,+avx512f` is its spelling)", o.cpu,
+                     target->llvmVersion,
+                     said.substr(end).starts_with("' is not a recognized processor") ? "processor" : "feature",
+                     said.substr(begin + 1, end - begin - 1), target->triple);
 }
 
 namespace be {

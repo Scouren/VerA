@@ -175,8 +175,9 @@ void emitGpuImage(Compilation& c, std::span<const ModelInput> models, std::span<
   c.output += irDump ? ir : image;
 }
 
-// --emit=core: the text of the one device, or of the one that --top names.
-void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen) {
+// --emit=core: the text of the one device, or of the one that --top names; with --shared a library of it, and of what --values and
+// --messages ask for beside it: an object each, compiled next to each other.
+void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenOptions& codegen, ThreadPool* threads) {
   if (models.size() > 1)
     if (const auto top =
             std::ranges::find(models, c.options.top, [&](const ModelInput& m) { return c.strings.str(m.name()); });
@@ -223,16 +224,47 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
       refuse(kernel.error().origin ? tokenSpan(c.ast, NodeId(kernel.error().origin)) : DiagSpan{}, "no kernel for the shape: " + kernel.error().what);
     return;
   }
-  const auto text = compileCore(device, c.strings, options, c.target, name);
-  if (!text) return refuse({}, text.error());
-  if (options.coreDigital) {
+  const bool shared = c.options.coreShared;
+  struct Part {
+    CodegenOptions options;
+    std::expected<CoreText, std::string> text{};
+    std::string object{}, error{};
+  };
+  std::vector<Part> parts{{options}};
+  if (shared) {
+    parts[0].options.coreValues = parts[0].options.coreMessages = false;
+    for (const auto wanted : {&CodegenOptions::coreValues, &CodegenOptions::coreMessages})
+      if (options.*wanted) parts.push_back({parts[0].options}), parts.back().options.*wanted = true;
+  }
+  WorkQueue work;
+  for (Part& part : parts)
+    work.add(WorkQueue::kFirst, [&] {
+      part.text = compileCore(device, c.strings, part.options, c.target, name);
+      if (shared && part.text) part.object = coreObject(part.text->ir, c.target, options.optLevel, part.error);
+    });
+  work.run(threads);
+  for (const Part& part : parts)
+    if (!part.text) return refuse({}, part.text.error());
+  if (options.coreDigital) {  // (never together with --shared)
     if (!device.analog->core.mixed) return refuse({}, "it has no digital half");
-    coreDigitalHalf(c, &models[0], name, text->across, c.output);
+    coreDigitalHalf(c, &models[0], name, parts[0].text->across, c.output);
     return;
   }
-  c.output += text->ir;
-  for (const GpuGap& g : text->unlimited)
+  for (const GpuGap& g : parts[0].text->unlimited)
     c.diags.report(DiagId::CoreUnlimited, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);
+  if (!shared) {
+    c.output += parts[0].text->ir;
+    return;
+  }
+  std::vector<std::string> objects;
+  for (Part& part : parts) {
+    if (!part.error.empty()) return void(c.diags.report(DiagId::BackendFailed).arg(part.error));
+    objects.push_back(std::move(part.object));
+  }
+  if (auto library = coreLibrary(std::move(objects), c.target))
+    c.output += *library;
+  else
+    c.diags.report(DiagId::BackendFailed).arg(library.error());
 }
 
 // ---- the tasks --------------------------------------------------------------------------------
@@ -308,7 +340,7 @@ void emitMachineCode(Compilation& c, ThreadPool* threads, WorkQueue* queue) {
     return;
   }
 
-  if (o.emit == EmitKind::Core) return emitCore(c, models, codegen);
+  if (o.emit == EmitKind::Core) return emitCore(c, models, codegen, threads);
   const IrDump dump = dumping(c, "llvm") ? IrDump::Emitted : dumping(c, "llvm-opt") ? IrDump::Optimized : IrDump::None;
   std::vector<size_t> onGpu;
   if (!codegen.gpu.empty()) {

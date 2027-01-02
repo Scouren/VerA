@@ -111,10 +111,13 @@ std::string usageText() {
       "  --digital              --emit=core: the digital half of a mixed design alone, or a Verilog design (`digital`, "
       "`open`, `turn`, `close`),\n"
       "                         an object of its own that links with libvamscore.a\n"
+      "  --shared               --emit=core: not the text but a shared library that needs no other, for the processor\n"
+      "                         that --target-cpu names; --values and --messages add their entries to the device's\n"
       "  -o <file>              output file\n"
       "  --depfile=<file>       also a rule of make: the output and every file it was made of\n"
       "  -O0 .. -O3             LLVM optimisation level (default -O2)\n"
-      "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name\n"
+      "  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name;\n"
+      "                         features may follow: x86-64-v3,+avx512f,-fma\n"
       "  --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)\n"
       "  --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time\n"
       "  --fast-math            let LLVM reorder and contract floating-point operations, and divide by\n"
@@ -319,6 +322,10 @@ constexpr Flag kFlags[] = {
      [](Options& o) {
        o.codegen.coreDigital = true;
      }},
+    {"--shared",
+     [](Options& o) {
+       o.coreShared = true;
+     }},
     {"--verify-each",
      [](Options& o) {
        o.passes.verifyEach = o.codegen.verify = true;
@@ -511,7 +518,14 @@ constexpr Valued kValued[] = {
      [](Options& o, const std::string& v) {
        return readNumber("--event-budget", v, UINT64_MAX, o.eventBudget);
      }},
-    {"", "--target-cpu", storeCodegen<&CodegenOptions::cpu>},
+    {"", "--target-cpu",
+     [](Options& o, const std::string& v) -> Problem {
+       o.codegen.cpu = v;
+       for (size_t at = v.find(','); at != std::string::npos; at = v.find(',', at + 1))
+         if (at + 2 >= v.size() || (v[at + 1] != '+' && v[at + 1] != '-'))
+           return "--target-cpu=" + v + ": each feature has a + or a - (`x86-64-v3,+avx512f,-fma`)";
+       return {};
+     }},
     {"", "--vector-width",
      [](Options& o, const std::string& v) {
        size_t i = 0;
@@ -710,7 +724,18 @@ Problem combinationProblem(const Options& o) {
   if (const int apart = o.codegen.coreValues + o.codegen.coreMessages + o.codegen.coreDigital) {
     if (o.emit != EmitKind::Core || !o.coreShape.empty())
       return "--values, --messages and --digital belong to --emit=core without --shape";
-    if (apart > 1) return "--values, --messages and --digital make an object each";
+    if (apart > 1 && !o.coreShared)
+      return "--values, --messages and --digital make an object each (with --shared the first two one library)";
+  }
+  if (o.coreShared) {
+    if (o.emit != EmitKind::Core || !o.coreShape.empty())
+      return "--shared belongs to --emit=core without --shape (--emit=shared makes a library of another interface)";
+    if (o.codegen.coreDigital) return "--digital makes a text that links with libvamscore.a, no library (--shared)";
+    if (o.output.empty()) return "--emit=core --shared writes a binary file: name it with -o";
+    if (o.inputs.size() > 1) return "--emit=core --shared makes a library of one source";
+    if (o.codegen.cpu.empty())
+      return "--emit=core --shared makes a library that other machines may open: name the processor it is for with "
+             "--target-cpu (x86-64-v3, say; native is this machine's)";
   }
   if (o.codegen.testbenchDevice && !o.coreShape.empty())
     return "--shape makes a kernel of a device that has no --testbench-device";

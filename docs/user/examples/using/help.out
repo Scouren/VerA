@@ -86,10 +86,13 @@ output (machine code through LLVM; without --emit the input is only checked):
   --messages             --emit=core: what the source prints alone (`messages`, `say`), an object of its own
   --digital              --emit=core: the digital half of a mixed design alone, or a Verilog design (`digital`, `open`, `turn`, `close`),
                          an object of its own that links with libvamscore.a
+  --shared               --emit=core: not the text but a shared library that needs no other, for the processor
+                         that --target-cpu names; --values and --messages add their entries to the device's
   -o <file>              output file
   --depfile=<file>       also a rule of make: the output and every file it was made of
   -O0 .. -O3             LLVM optimisation level (default -O2)
-  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name
+  --target-cpu=<cpu>     native (default) | x86-64 | x86-64-v2 | x86-64-v3 | x86-64-v4 | an LLVM CPU name;
+                         features may follow: x86-64-v3,+avx512f,-fma
   --vector-width=<n>     instances per SIMD vector in batch kernels: 2 | 4 | 8 (default: widest the CPU has)
   --freeze-params        bake parameter defaults in, so parameter-only math is done at compile time
   --fast-math            let LLVM reorder and contract floating-point operations, and divide by

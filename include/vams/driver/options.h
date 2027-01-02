@@ -98,6 +98,7 @@ struct Options {
   std::string vpiTestbench;
   EmitKind emit = EmitKind::None;  // --emit=exe|lib|shared; none = check only, no output file
   std::string coreName;            // --name: the model in the symbols of --emit=core
+  bool coreShared = false;         // --shared: --emit=core writes a shared library, not the text
   std::string depfile;             // --depfile: a rule of make with every file that the output is made of
   std::string coreShape;           // --shape: the file with the cards of a kernel
   CacheOptions cache;              // --cache-dir, --no-cache, --cache-size, --cache-verify, --cache-stats

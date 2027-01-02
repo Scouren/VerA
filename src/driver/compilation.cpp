@@ -31,10 +31,14 @@ int writeText(const Options& options, const std::string& text, std::string& out,
     out += text;
     return 0;
   }
-  std::ofstream file(options.output, std::ios::binary);
-  file << text;
-  file.close();  // a full disk shows here
-  if (file) return 0;
+  if (options.coreShared) {
+    if (writeOutput(options.output, text, true)) return 0;
+  } else {
+    std::ofstream file(options.output, std::ios::binary);
+    file << text;
+    file.close();  // a full disk shows here
+    if (file) return 0;
+  }
   err += "vera: cannot write `" + options.output + "`\n";
   return 2;
 }
@@ -332,6 +336,10 @@ int runCompiler(const Options& options, std::string& out, std::string& err, bool
     return 2;
   }
   if (const std::string why = inputsError(options); !why.empty()) {
+    err += "vera: " + why + "\n";
+    return 2;
+  }
+  if (const std::string why = targetError(options.codegen); !why.empty()) {
     err += "vera: " + why + "\n";
     return 2;
   }

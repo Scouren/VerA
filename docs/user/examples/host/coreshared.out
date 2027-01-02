@@ -1,0 +1,4 @@
+$ vera --emit=core --shared --name=diode --target-cpu=x86-64-v3 -o diode.so diode.va
+$ cc -I$(dirname $(dirname $(command -v vera)))/include/vera core.c ./diode.so -o core -lm
+$ ./core
+7 iterations: V(a) = 0.632872 V, V(ai) = 0.629200 V, I = 367.128 uA

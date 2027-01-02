@@ -52,6 +52,12 @@
 - What a device answers by itself has a warning (VA0912): `$port_connected`, `$xposition` and its like, `$simprobe`, a `$simparam` in the default of a parameter. `$simparam("iteration")`
   is refused.
 - `transition` and `slew` let a small signal pass as it is (LRM 4.5.8, 4.5.9). Such a device has the field `$analysis`.
+- `--shared`: the device as a shared library instead of a text, in one run, with `--values` and `--messages` in the same file. Before, a simulator needed a compiler for LLVM IR on
+  its users' machines. VerA compiles and links with what it brings along, and the library needs no other and no symbol of the process. Its processor has to be named
+  (`--target-cpu=x86-64-v3`): without one there is an error, never this machine's without a word ([docs/core.md](docs/core.md#as-a-library)).
+- `--target-cpu` takes features behind the processor, `x86-64-v3,+avx512f,-fma`, for every output. A processor or a feature that LLVM does not know is an error: before, a wrong feature was left
+  out with a warning, and a wrong processor ended the compiler in the middle.
+- The package `core` of the flake has the linker for it.
 
 **Verilog**
 

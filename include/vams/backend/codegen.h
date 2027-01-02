@@ -73,7 +73,8 @@ struct CodegenOptions {
   std::string
       symbolSuffix;  // of the models' symbols: one of several structures of a module in a program (TestbenchEmbed::structures)
   int optLevel = 2;            // -O0 .. -O3: LLVM's pipeline on top of the AMIR passes
-  std::string cpu = "native";  // --target-cpu: native, x86-64, x86-64-v2/-v3/-v4, or an LLVM CPU name
+  std::string cpu;             // --target-cpu: native, x86-64, x86-64-v2/-v3/-v4, or an LLVM CPU name, then features:
+                               // `x86-64-v3,+avx512f`; empty: native
   unsigned vectorWidth = 0;    // --vector-width: doubles per vector; 0 = the widest the CPU has
   bool fastMath = false;       // --fast-math
   bool order = true;  // --no-order: a compact model's kernel keeps the order LLVM's passes left (src/backend/order.cpp)
@@ -121,6 +122,8 @@ struct TargetInfo {
   }  // (`gpu`: also the lanes of a host)
 };
 std::expected<TargetInfo, std::string> resolveTarget(const CodegenOptions& options);
+// Empty, or what of --target-cpu this LLVM does not know. Before there are threads: it looks at standard error.
+std::string targetError(const CodegenOptions& options);
 // The node form of a module: what a circuit simulator stamps. A contribution
 // `I(p, n) <+ i + ddt(q)` adds +i to the resistive residual of node p and -i to that of
 // node n, and +q / -q to their reactive residuals (charges; the simulator
@@ -298,6 +301,8 @@ std::string findLld();  // empty: none
 // `flags` does not name. `flags`: as GNU ld takes them, files by their absolute paths. The linked file, or an error.
 std::expected<std::string, std::string> linkWithLld(std::span<const std::string> objects,
                                                     const std::vector<std::string>& flags);
+// Writes `bytes` as the output file, as a linker does: a new file (the old one may be running).
+std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable);
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.
 std::string defaultOutputName(EmitKind kind, const std::string& firstInput);
@@ -367,6 +372,8 @@ std::expected<CoreText, GpuGap> compileCoreKernel(const ModelInput& in, const St
 std::vector<GpuGap> coreGaps(const ModelInput& in, const CodegenOptions& options, const StringInterner& strings);
 // The object of such a text, by the LLVM VerA runs with: what the simulator does with its own (for tests).
 std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error);
+// --shared: such objects of one device as a shared library that needs no other.
+std::expected<std::string, std::string> coreLibrary(std::vector<std::string> objects, const TargetInfo& target);
 
 // The image of the modules' kernels: PTX text, an AMD code object, or for Host a relocatable
 // object. `ir`: also append the optimised LLVM IR.

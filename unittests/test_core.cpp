@@ -2,6 +2,7 @@
 // point and the cold start beside SPICE's rules written out as in its loads, charges kept from point to point, a batch in parts.
 // That the numbers are those of --run: vera-test --exe-vs-run, route core.
 #include <dlfcn.h>
+#include <link.h>
 #include <unistd.h>
 
 #include <bit>
@@ -1125,6 +1126,100 @@ TEST(a_core_device_stays_broken_after_a_fault_in_an_event) {
     d.accept(1e-2, {0.0, 0.0});
     CHECK(fails(2e-2));
   }
+}
+
+// --shared: one library with the entries of the device, its values and its texts. It asks nothing of the process that opens it
+// (no library, no symbol, nothing that runs then) and shows nothing but the entries.
+TEST(a_core_library_stands_alone) {
+  const std::string source = R"(module whole(a, c); inout a, c; electrical a, c;
+    parameter real is = 1e-14; parameter real each[0:99] = '{100{0.5}};
+    (* desc = "slope", units = "S" *) real gd; (* units = "A" *) real id;
+    integer k; real sum;
+    analog begin
+      sum = 0.0;
+      for (k = 0; k < 100; k = k + 1) sum = sum + each[k];
+      id = is * (exp(V(a, c) / 0.026) - 1.0) + sum * 1e-3 * V(a, c);
+      gd = ddx(id, V(a));
+      I(a, c) <+ id + ddt(1e-12 * pow(V(a, c), 2.0));
+      $strobe("%g", id);
+    end endmodule)";
+  Core d("whole", source, "", {"--values"});  // as a simulator makes it from the texts
+  if (!d.at) return;
+  const fs::path dir = fs::temp_directory_path() / ("vera-ut-core-shared-" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string model = (dir / "m.va").string(), library = (dir / "m.so").string();
+  std::ofstream(model) << kPrelude << source;
+  std::string out, err;
+  auto make = [&](std::vector<std::string> more) {
+    more.insert(more.end(), {"--color=never", "--emit=core", "--shared", "-o", library, model});
+    out.clear(), err.clear();
+    return runCompiler(*parseArgs(more), out, err);
+  };
+  CHECK_EQ(make({"--values", "--messages", "--target-cpu=native", "-j3"}), 0);
+  CHECK(err.empty() && out.empty());
+  void* const opened = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (!opened) return ut::fail(__FILE__, __LINE__, dlerror());
+  const link_map* map = nullptr;
+  CHECK_EQ(dlinfo(opened, RTLD_DI_LINKMAP, &map), 0);
+  const ElfW(Sym)* symbols = nullptr;
+  const char* names = nullptr;
+  const uint32_t* hash = nullptr;
+  for (const ElfW(Dyn)* e = map->l_ld; e->d_tag != DT_NULL; ++e) {
+    CHECK(e->d_tag != DT_NEEDED && e->d_tag != DT_INIT && e->d_tag != DT_INIT_ARRAY && e->d_tag != DT_FINI &&
+          e->d_tag != DT_FINI_ARRAY && e->d_tag != DT_TEXTREL);
+    if (e->d_tag == DT_SYMTAB) symbols = reinterpret_cast<const ElfW(Sym)*>(e->d_un.d_ptr);
+    if (e->d_tag == DT_STRTAB) names = reinterpret_cast<const char*>(e->d_un.d_ptr);
+    if (e->d_tag == DT_HASH) hash = reinterpret_cast<const uint32_t*>(e->d_un.d_ptr);
+  }
+  std::set<std::string> seen, wanted;
+  const uint32_t count = hash ? hash[1] : 0;  // DT_HASH: how many buckets, how many symbols
+  for (uint32_t k = 1; symbols && k < count; ++k) {
+    CHECK(symbols[k].st_shndx != SHN_UNDEF);
+    seen.insert(names + symbols[k].st_name);
+  }
+  const std::regex entry(R"((?:^|\n)(?:define (?!internal)[^\n@]*|)@(vera_v15_whole__\w+)(?:\(| = constant))");
+  for (const std::string& text : {d.modelText, d.valuesText})
+    for (std::sregex_iterator m(text.begin(), text.end(), entry), end; m != end; ++m) wanted.insert((*m)[1]);
+  wanted.insert({"vera_v15_whole__messages", "vera_v15_whole__say"});
+  CHECK(wanted.size() > 20);
+  CHECK(seen == wanted);
+
+  // The same bits, from the same card.
+  Core whole = d;
+  whole.library = opened, whole.at = whole.entry<const vams_core_layout>("layout");
+  CHECK_EQ(whole.entry<vams_core_messages>("messages")->count, 1u);
+  for (Core* one : {&d, &whole}) {
+    one->entry<vams_core_initialize>("initialize")(one->card.data());
+    one->set("is", 3e-15), one->set("each[7]", 2.5), one->finish();
+  }
+  CHECK(d.card == whole.card);
+  std::mt19937_64 rng(3);
+  std::uniform_real_distribution<double> v(-1.0, 1.0);
+  std::vector<std::vector<double>> inputs(3, std::vector<double>(11, 1.0));
+  for (size_t u : {0, 1})
+    for (double& x : inputs[u]) x = v(rng);
+  const size_t values = whole.entry<vams_core_names>("names")->count;
+  CHECK_EQ(values, size_t(2));
+  for (const size_t end : {1, 4, 11}) {
+    CHECK(d.run("linearize", inputs, d.at->linearize_count, 0, end) ==
+          whole.run("linearize", inputs, d.at->linearize_count, 0, end));
+    CHECK(d.run("values", inputs, values, 0, end) == whole.run("values", inputs, values, 0, end));
+  }
+  dlclose(opened);
+
+  // A processor that lacks an instruction is refused, by what it lacks; a feature gives it. Without the options: the device alone.
+#ifdef __x86_64__
+  CHECK_EQ(make({"--target-cpu=x86-64"}), 1);
+  CHECK(err.contains("VA0903") && err.contains("`x86-64`") && err.contains("`fma`"));
+  CHECK_EQ(make({"--target-cpu=x86-64,+fma"}), 0);
+#else
+  CHECK_EQ(make({"--target-cpu=native"}), 0);
+#endif
+  void* const alone = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+  CHECK(alone && dlsym(alone, "vera_v15_whole__linearize") && !dlsym(alone, "vera_v15_whole__values") &&
+        !dlsym(alone, "vera_v15_whole__say"));
+  if (alone) dlclose(alone);
+  fs::remove_all(dir);
 }
 
 // --values of a model that prints: the lines are those of `vera --run`.

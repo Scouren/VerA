@@ -121,9 +121,56 @@ TEST(an_input_is_never_overwritten) {
   std::filesystem::remove(source);
 }
 
+TEST(a_core_library_is_asked_for_in_full) {
+  auto refusal = [](std::vector<std::string> more) {
+    more.insert(more.end(), {"--shared", "m.va"});
+    const auto o = parseArgs(more);
+    return o ? std::string() : o.error();
+  };
+  CHECK_EQ(refusal({"--emit=core", "--target-cpu=x86-64-v3", "-o", "m.so", "--values", "--messages"}), std::string());
+  CHECK(refusal({"--emit=core", "-o", "m.so"}).contains("--target-cpu"));  // never this machine's without being told
+  CHECK(refusal({"--emit=core", "--target-cpu=native"}).contains("-o"));
+  CHECK(refusal({"--emit=core", "--target-cpu=native", "-o", "m.so", "--shape=s"}).contains("--shape"));
+  CHECK(refusal({"--emit=core", "--target-cpu=native", "-o", "m.so", "n.va"}).contains("one source"));
+  CHECK(refusal({"--emit=shared", "--target-cpu=native", "-o", "m.so"}).contains("--emit=core"));
+  CHECK(!parseArgs(std::vector<std::string>{"--emit=core", "--values", "--messages", "m.va"}));
+}
+
+TEST(a_processor_is_named_with_its_features) {
+  auto target = [](const std::string& cpu) {
+    CodegenOptions o;
+    o.cpu = cpu;
+    return *resolveTarget(o);
+  };
+#ifdef __x86_64__
+  const TargetInfo v3 = target("x86-64-v3"), no = target("x86-64-v3,-fma,-avx2"),
+                   more = target("x86-64-v3,+avx512f,+avx512dq,+avx512vl");
+  CHECK(v3.cpu == "x86-64-v3" && v3.features.empty() && v3.fma && v3.avx2 && !v3.avx512 && v3.vectorWidth == 4);
+  CHECK(no.cpu == "x86-64-v3" && no.features == "-fma,-avx2" && !no.fma && !no.avx2 && no.vectorWidth == 2);
+  CHECK(more.avx512 && more.vectorWidth == 8);
+#endif
+  CHECK(target("").cpu == target("native").cpu && target("native").cpu != "native");
+  CHECK(target("native,-fma").features.ends_with(",-fma"));
+  // LLVM only warns of a name that it does not know, and then ends the process or compiles for the plainest one.
+  auto refusal = [](const std::string& cpu) {
+    CodegenOptions o;
+    o.cpu = cpu;
+    return targetError(o);
+  };
+  const std::string own = target("native").cpu;
+  for (const std::string& good : {std::string(), std::string("native"), own, std::string("generic")})
+    CHECK_EQ(refusal(good), std::string());
+  CHECK(refusal("x86_64_v3").contains("no processor `x86_64_v3`"));
+  CHECK(refusal(own + ",+nonsense").contains("no feature `+nonsense`"));
+  std::string out, err;
+  CHECK_EQ(runCompiler(parse({"--emit=core", "--target-cpu=x86_64_v3", "m.va"}), out, err), 2);
+  CHECK(err.contains("`x86_64_v3`"));
+}
+
 TEST(option_values_are_checked) {
   for (const char* bad : {"-jabc", "-j-3", "-j", "-j100000", "--error-limit=abc", "--error-limit=", "--vector-width=3",
-                          "--vector-width=4x", "--codegen-units=-1", "--cache-size=1GB", "--param=r", "--param=r=4k"})
+                          "--vector-width=4x", "--target-cpu=x86-64-v3,avx512f", "--target-cpu=x86-64-v3,+",
+                          "--codegen-units=-1", "--cache-size=1GB", "--param=r", "--param=r=4k"})
     CHECK(!parseArgs(std::vector<std::string>{bad, "f.va"}).has_value());
   CHECK_EQ(parse({"-j", "0", "--vector-width", "8", "--tolerance", "reltol=1e-4", "--run", "f.va"}).runTolerance,
            std::string("reltol=1e-4"));

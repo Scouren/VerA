@@ -13,7 +13,7 @@
 - A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
-- In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current): `vera --run`
+- In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.
 - The time of a `cross` or `above` with tolerances of its own, in a step in which the value stands still behind the level (a `slew` or a clamp that ends there): a mixed-signal design took it
   nanoseconds too late without a word, an analog one ended with an error. `vera --run` and programs, in releases too.

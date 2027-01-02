@@ -45,14 +45,16 @@ bool parseTolerance(std::string_view text, StepOptions& to, std::string& why);
 
 // Where a step ends that has an event in it. The device asks for the time at which a straight line from the last point to this one comes to
 // the level. Where the value stands still behind the event (a slew that ends within the step) each such time is hardly nearer than the one
-// before: then it is half of the step, which has the event in it or ends before it.
+// before, and one just behind the last point can be that point, rounded: then it is half of the step, which has the event in it or ends
+// before it. `to`, and the step stands, where the event cannot be told from its end or no double lies inside it, whatever tolerance is asked.
 class StepCut {
  public:
   static constexpr int kMost = 64;  // ... one after the other: as often as a time can be halved
   double at(double from, double to, double asked) {
-    const bool slow = to - asked > 0.5 * gap_;
+    const bool slow = !(asked > from) || to - asked > 0.5 * gap_;
     gap_ = to - asked;
-    return slow ? from + 0.5 * (to - from) : asked;
+    const double end = slow ? from + 0.5 * (to - from) : asked;
+    return end > from && end < to ? end : to;
   }
 
  private:

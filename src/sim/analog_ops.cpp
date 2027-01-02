@@ -183,11 +183,13 @@ static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams
     return;
   double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
-  bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
-  if (!late) return;
+  // (No tolerance is finer than this: some fifty doubles of a time. In a shorter step the value may not move by one rounding.)
+  const double finest = 1e-14 * t;
+  const bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
+  if (!late || t - tc <= finest) return;
   double d = ttol > 0.0 ? ttol : t - tc;
   if (etol > 0.0) d = std::min(d, etol * dt / std::fabs(x - acc->a));
-  requestRetry(next, tc + d / 2.0);
+  requestRetry(next, tc + std::max(d, finest) / 2.0);
 }
 
 // The side of the level that x is on for the next step. Where the event has been at this time already and the digital half has answered

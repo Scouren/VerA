@@ -5,6 +5,7 @@
 # are listed with a `lib:` / `osdi:` prefix; the rules of OSDI are in docs/osdi.md.
 osdi:tests/run/cross_located.va  OSDI cannot locate an event inside a step (no way to ask the simulator to retry at a time)
 osdi:tests/run/cross_behind_a_slew.va as cross_located.va: every event is at the end of its step
+osdi:tests/run/cross_finer_than_time.va as cross_located.va: every event is at the end of its step
 osdi:tests/run/random_state.va   as cross_located.va: no rejected steps, so fewer points
 osdi:tests/run/events.va         OSDI does not say which point is the last: @(final_step) never happens
 osdi:tests/run/ac_sweep.va       OSDI has no small-signal sources and no frequency response but a charge's (G + j omega C): absdelay and idt keep their large-signal partials, ac_stim is 0

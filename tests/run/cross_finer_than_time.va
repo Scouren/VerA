@@ -1,0 +1,23 @@
+//@ args: --run
+// Time tolerances that no two neighbouring doubles meet (4e-25 s apart at 3 ns): the event comes once, where the time cannot be told any better.
+// v jumps over 0 V right behind time 0 and at 3.3 ns, a goes through 0.5 V at 2.5 ns, c, a picofarad with 1 mA from 0 V, comes to 1.7 V at 1.7 ns.
+`include "disciplines.vams"
+module cross_finer_than_time;
+  electrical v, w, a, c; integer starts, jumps, ramps, loads;
+  analog begin
+    @(initial_step) begin starts = 0; jumps = 0; ramps = 0; loads = 0; end
+    V(w) <+ $abstime > 0 ? 3.0 : -1.0;
+    V(v) <+ $abstime >= 3.3n ? 3.0 : -1.0;
+    V(a) <+ 0.2e9 * $abstime;
+    I(c) <+ 1p * ddt(V(c)) + (analysis("static") ? V(c) : -1m);
+    @(cross(V(w), 1, 1e-30)) begin starts = starts + 1; $strobe("start %0d at %.6f ns", starts, $abstime * 1e9); end
+    @(cross(V(v), 1, 1e-30)) begin jumps = jumps + 1; $strobe("jump %0d at %.6f ns", jumps, $abstime * 1e9); end
+    @(cross(V(a) - 0.5, 1, 1e-30, 1e-30)) begin ramps = ramps + 1; $strobe("ramp %0d at %.6f ns", ramps, $abstime * 1e9); end
+    @(above(V(c) - 1.7, 1e-30)) begin loads = loads + 1; $strobe("load %0d at %.6f ns", loads, $abstime * 1e9); end
+    @(final_step) $strobe("%0d %0d %0d %0d", starts, jumps, ramps, loads);
+  end
+endmodule
+//! analysis tran
+//! print none
+//! time 0, 2n, 4n, 6n, 8n
+//! solve

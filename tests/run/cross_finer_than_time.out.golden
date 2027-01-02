@@ -1,0 +1,5 @@
+start 1 at 0.000000 ns
+load 1 at 1.700000 ns
+ramp 1 at 2.500000 ns
+jump 1 at 3.300000 ns
+1 1 1 1

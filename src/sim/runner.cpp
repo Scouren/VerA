@@ -153,7 +153,7 @@ struct Runner : RunnerCore {
     return pi;
   }
 
-  enum class Verdict : uint8_t { Keep, Drop, Fail };
+  enum class Verdict : uint8_t { Keep, Drop };
   // Whether the solution at `pi` is a point of the run. An event that the device finds inside the step
   // (DeviceResult::retryAt), an observer that rejects the solution or an error that is too large (StepControl::judge)
   // drop it: a point at an earlier time comes first. `reset`: an integral was reset there.
@@ -165,24 +165,14 @@ struct Runner : RunnerCore {
       if (verdict == 2) return ++way.cuts, Verdict::Drop;
       if (verdict == 1 && pi.dt > 0.0) r.retryAt = lastTime + 0.5 * (pi.time - lastTime);
     }
-    if (const double at = r.retryAt; pi.dt > 0.0 && std::isfinite(at)) {
-      const bool inside = at > lastTime && at < pi.time && way.cuts < StepCut::kMost;
-      if (inside) {
-        const double end = way.shorter.at(lastTime, pi.time, at);
+    if (pi.dt > 0.0 && std::isfinite(r.retryAt) && way.cuts < StepCut::kMost)
+      if (const double end = way.shorter.at(lastTime, pi.time, r.retryAt); end != pi.time) {
         if (tb.print == TbPrint::Residual)
           out += "--- point " + std::to_string(solves) + ": crossing located at " + sci(end) + " ---\n";
         ++way.cuts;
         (way.controlled ? event : way.goal[++way.depth]) = end;
         return Verdict::Drop;
       }
-      if (!way.controlled) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" +
-               sci(lastTime) + ", " + sci(pi.time) + ")\n";
-        status = kRunFailed;
-        return Verdict::Fail;
-      }
-      // Under step control a point that cannot be told from the last one any more is where the event is.
-    }
     if (!control.on()) return Verdict::Keep;
     reset = readSolution();
     if (!way.controlled || control.judge()) return Verdict::Keep;
@@ -246,7 +236,6 @@ struct Runner : RunnerCore {
       }
       bool reset = false;
       const Verdict verdict = judge(pi, way, reset);
-      if (verdict == Verdict::Fail) return false;
       if (verdict == Verdict::Drop) continue;
       if (!keep(pi, way, reset)) return false;
       if (stopRun) return true;

@@ -17,6 +17,8 @@
   and programs, in releases too.
 - The time of a `cross` or `above` with tolerances of its own, in a step in which the value stands still behind the level (a `slew` or a clamp that ends there): a mixed-signal design took it
   nanoseconds too late without a word, an analog one ended with an error. `vera --run` and programs, in releases too.
+- A tolerance of `cross` or `above` that no time can meet, because neighbouring doubles are farther apart (`1e-30` at 3 ns): the run ended with "an event ... was located at ..., not inside", or,
+  in a mixed-signal design with `//! tolerance`, the event came late. It comes once, as near as a time can tell. `vera --run` and programs, in releases too.
 - A crossing that a digital value makes by a jump was missed if the voltage was on the same side of the level at the last time point before (`cross`, `above`): `vera --run` and programs, in
   releases too.
 - A device of `--emit=core` with an array that it reads or writes at a computed index could not be compiled by another LLVM than VerA's own (LLVM 22, `zig cc`): a name that LLVM writes in another way since

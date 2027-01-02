@@ -399,15 +399,10 @@ struct Mixed : RunnerCore {
     if (!attempt(t)) return false;
     StepCut shorter;
     for (int cut = 0; cut < StepCut::kMost && accInfo.dt > 0; ++cut) {
-      double at = result.retryAt;
-      if (!std::isfinite(at)) break;
-      if (!(at > base && at < *acc)) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) +
-               ", " + sci(*acc) + ")\n";
-        status = kRunFailed;
-        return false;
-      }
-      if (!attempt(shorter.at(base, *acc, at))) return false;
+      if (!std::isfinite(result.retryAt)) break;
+      const double end = shorter.at(base, *acc, result.retryAt);
+      if (end == *acc) break;
+      if (!attempt(end)) return false;
     }
     publishProbes(*acc);
     return true;
@@ -432,11 +427,11 @@ struct Mixed : RunnerCore {
         if (!tooLong) return false;
         continue;
       }
-      // (A point that cannot be told from the last one any more is where the event is.)
-      if (const double at = result.retryAt; at > lastTime && at < *acc && ++cuts <= StepCut::kMost) {
-        event = shorter.at(lastTime, *acc, at);
-        continue;
-      }
+      if (std::isfinite(result.retryAt) && ++cuts <= StepCut::kMost)
+        if (const double at = shorter.at(lastTime, *acc, result.retryAt); at != *acc) {
+          event = at;
+          continue;
+        }
       if (control.judge()) break;
       dropPoint();
       cuts = 0, shorter = {};

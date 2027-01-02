@@ -1,0 +1,3 @@
+400 good 0 bad
+--- diagnostics ---
+$finish in digital_delay_on_own_clock at time 1000 (time unit 1ns)

@@ -116,7 +116,6 @@ void Fuse::settleBefore(LLVMValueRef first) {
     e.leave = [&](uint32_t) {
       return quit;
     };
-    g.xp = &e;
     g.settleExpress(0, {}, runDirty);
     e.leave = nullptr;
     set(sweepQueued, i32(0));

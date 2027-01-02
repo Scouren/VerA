@@ -1080,6 +1080,7 @@ struct Kernel : elab::ExprEval {
   void groupEvent(uint32_t group, std::vector<uint32_t>* woken = nullptr);
   void queueCycle();
   bool cycleWaits();
+  bool cycleMayBeEarly() const;
   void lookForUnknown(uint32_t comp);
   void cycleGroup(uint32_t group, bool direct = false);  // RunGroup: the components take their processes
   bool cycleTook(uint32_t member) const {                // ... this one
@@ -1278,7 +1279,10 @@ struct Kernel : elab::ExprEval {
   void checkWaiter(uint32_t wid);
   void scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
-  void settleCells();
+  bool readsNow(const Event& ev) const;
+  bool isKept(uint32_t element) const;
+  bool holdsKept(const Event& ev) const;
+  void settleCells(const Event* own);
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);

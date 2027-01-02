@@ -305,7 +305,8 @@ struct Lowering {
   // ---- whether a clocked primitive may be a process ----
   // The primitive gives its output the new value at once, the process with the `<=` of the moment. That is the same
   // unless something in between can tell: `#0` goes on before any `<=`, and what an output wakes takes the old values
-  // of what a `<=` writes. So the outputs are followed as far as they come without a delay.
+  // of what a `<=` writes. So the outputs are followed as far as they come without a delay. And a latch that they pass must not be closed
+  // by such a `<=` (latchesCloseLate).
   // Who reads an object among the processes: logic (it runs on every change of what it reads), others.
   struct Readers {
     bool wakes = false, reads = false;  // a process that is not logic waits for it; ... reads it
@@ -425,6 +426,18 @@ struct Lowering {
         zero = zero || (in.op == SOp::Delay && mayBeZero(in.b, in.scope));
       }
     if (!later && !zero) return false;
+    if (later && latchesCloseLate(
+                     k, w,
+                     [&](const Gate& g) {
+                       return g.kind == GateKind::Udp && k.udps[g.udp].table.sequential() && !g.delays &&
+                              !look(g.udp, 0).levels;
+                     },
+                     [&](const ContAssign& a) { return delayed(a); },
+                     [&](const Gate& g) {
+                       return g.delays && std::none_of(g.delay, g.delay + g.delays,
+                                                       [&](uint32_t d) { return mayBeZero(d, g.scope); });
+                     }))
+      return true;
     met.assign(k.objects.size(), 0), readers.assign(k.objects.size(), {});
     for (const auto& [code, scope] : k.processes) findReaders(code);
     for (const Gate& g : k.gates)

@@ -1,0 +1,12 @@
+9 10xx0 10xx0 10xx0 10xx0
+19 10xx0 10xx0 10xx0 10xx0
+29 10xx0 10xx0 10xx0 10xx0
+39 11xx1 11xx1 11xx1 11xx1
+49 11xx1 11xx1 11xx1 11xx1
+59 01xx1 01xx1 01xx1 01xx1
+69 10xx0 10xx0 10xx0 10xx0
+79 01xx1 01xx1 01xx1 01xx1
+89 11xx1 11xx1 11xx1 11xx1
+99 11xx1 11xx1 11xx1 11xx1
+--- diagnostics ---
+$finish in digital_leave_full_queue at time 100 (time unit 1s)

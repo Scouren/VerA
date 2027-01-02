@@ -1,0 +1,3 @@
+870 good; bad: group 0, event list 0, thread 0, kept 0, in the sweep 0; 200 changes
+--- diagnostics ---
+$finish in digital_udp_readers at time 1222 (time unit 1ns)

@@ -29,7 +29,8 @@ One run, one file, and nothing on the machine but VerA: its own LLVM compiles th
 * **The file is whole at any time.** It is written beside its place and renamed: of two runs that make the same file at once one wins, a program that has the old one open keeps it, and where the
   disk is full the old one stays and the message says why. The link uses the folder for temporary files (`$TMPDIR`).
 * **What the processor lacks is refused** (`VA0903`), by name: a model with an exponential needs `fma`, which plain `x86-64` does not have. So is a processor or a feature that
-  VerA's LLVM does not know, `x86_64_v3` for instance: that is Zig's spelling.
+  VerA's LLVM does not know, `x86_64_v3` for instance: that is Zig's spelling. And one that cannot carry the code at all: on x86-64 it takes 64 bits and SSE2, which
+  `i686` and `x86-64-v3,-sse2` lack.
 * **The arithmetic is the text's.** It allows no contraction of `a * b + c` and no other freedom, so the library has the numbers that any LLVM makes of the text, to the last bit.
 * **The optimiser** is LLVM's own at `-O2` (`default<O2>`), not the shorter list of passes that kernels of the other outputs get: the entries give the kernels constants, which only a pass over the
   whole module carries into them. With the short list one element of BSIM4 alone takes a third more instructions.

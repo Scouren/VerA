@@ -257,6 +257,12 @@ TEST(a_processor_is_named_with_its_features) {
     CHECK_EQ(refusal(good), std::string());
   CHECK(refusal("x86_64_v3").contains("no processor `x86_64_v3`"));
   CHECK(refusal(own + ",+nonsense").contains("no feature `+nonsense`"));
+#ifdef __x86_64__
+  // ... and one that cannot carry the code ended it too, or got wrong code.
+  for (const std::string cpu : {"i686", "x86-64-v3,-sse2", "x86-64-v3,-sse", "x86-64-v3,-64bit"})
+    CHECK(refusal(cpu).contains("--target-cpu=" + cpu + ":") && refusal(cpu).contains("64 bits and SSE2"));
+  for (const std::string cpu : {"k8", "x86-64-v3,-avx", "x86-64,-sse2,+fma"}) CHECK_EQ(refusal(cpu), std::string());
+#endif
   std::string out, err;
   CHECK_EQ(runCompiler(parse({"--emit=core", "--target-cpu=x86_64_v3", "m.va"}), out, err), 2);
   CHECK(err.contains("`x86_64_v3`"));

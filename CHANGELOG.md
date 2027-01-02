@@ -75,7 +75,7 @@
 - A folder for temporary files (`$TMPDIR`) that is not there ended the compiler with an uncaught exception, for `--emit=exe`, `osdi`, `shared` and `core --shared`. It is named now, with the
   reason. A link without room, in that folder or on the disk of the output, says so; before, it was "failed with status 135" and a trace of the linker's.
 - `--target-cpu` takes features behind the processor, `x86-64-v3,+avx512f,-fma`, for every output. A processor or a feature that LLVM does not know is an error: before, a wrong feature was left
-  out with a warning, and a wrong processor ended the compiler in the middle.
+  out with a warning, and a wrong processor ended the compiler in the middle. So is one that cannot carry the code, `i686` or `x86-64-v3,-sse2`.
 - The package `core` of the flake has the linker for it.
 
 **Verilog**

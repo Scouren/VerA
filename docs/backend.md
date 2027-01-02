@@ -92,7 +92,8 @@ The back end uses LLVM's C API, versions 18 to 23, and asks the loaded library f
 * **LLVM below 23 miscompiles a masked merge of integer bits with AVX-512** (`select(m, (a & ~C) | (b & C), b)`). `avoidMaskedMerge`
   (`llvm_compile.cpp`) rewrites the pattern before code generation; an LTO link with AVX-512 is searched for it and repeated without LTO if one is found.
 * **Huge functions**: LLVM is superlinear in the length of a block. Flattened circuits are cut into parts (`llvm_split.cpp`), compact models never
-  (it made HICUM three times slower), set-up code from 3,000 instructions on.
+  (it made HICUM three times slower), set-up code from 3,000 instructions on. Values that cross a cut go through a frame; the address of a variable
+  does not, each part computes those that it reads: 7,900 stores of addresses in two blocks kept LLVM's list scheduler busy for 40 s.
 * **Frames with 64-byte slots are aligned** (`alignWideFrames`): 3 to 10 % of a batch.
 * **What LLVM is not asked to do.** The image of a design stands beside the bitcode, not in it (`ModuleImage::Table`): a hundred instructions a byte saved.
   Set-up code is cold and gets three passes, not `default<O1>`. Models have a pass order of our own (`pipelineOf`). Together, instructions of a whole compilation:

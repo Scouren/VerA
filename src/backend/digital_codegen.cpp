@@ -244,7 +244,8 @@ ObjectCode compileDigitalProgram(const dig::Kernel& image, const std::string& by
     if (!coldFunction(f) && size > kMostBody && size * LLVMCountBasicBlocks(f) > (hot ? 300'000'000 : 40'000'000))
       x.attr(f, kColdFunction, "");
     // The nets of a value change dump are as many as the design has. They are computed in every cycle in which they may change (vcd-idle:64: 40 %
-    // of all instructions, a tenth of them saved by compiling the large ones well, too), so only what would take long is compiled quickly.
+    // of all instructions, a tenth of them saved by compiling the large ones well, too), so only what would take long is compiled quickly:
+    // without this, vcd-crypto takes 16 % more instructions to compile, vcd-noc:2 23 %, vcd-chain:1000 95 %.
     size_t length;
     if (!image.plan.dumped.empty() && !coldFunction(f) &&
         std::string_view(LLVMGetValueName2(f, &length)).find("_view_") != std::string_view::npos && size > kMostBody)

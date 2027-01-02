@@ -246,6 +246,11 @@ class Device {
   // nothing done: the device cannot. `holdsWaveforms`: it has something of the kind.
   virtual bool acceptWaveforms() { return false; }
   virtual bool holdsWaveforms() const { return false; }
+  // The last evaluation is a solution, and the same time is solved again, for the digital half has answered: the events
+  // (cross, above, timer, absdelta) that came to be in it stay events in every evaluation until `accept`.
+  // `holdsCrossings`: it has an event that the solution just before such a time may be the only one to see.
+  virtual void keepEvents() {}
+  virtual bool holdsCrossings() const { return false; }
   // For a runner that controls its steps (step_control.h): what the device integrates over time, the
   // same list for its life; the values and slopes the last evaluation gave them (readCharges); and the
   // values the next evaluations integrate from, in the place of the accepted ones. False with `why`:

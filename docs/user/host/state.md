@@ -112,6 +112,12 @@ function without one happens at the first accepted point after the crossing.
 The LRM leaves the tolerance to the simulator then, and `vams_sim_state` has
 no field to say it.
 
+If something outside the device answers an event at the same time, such as a
+digital half that resets an integrator, solve that time again, and say
+`VAMS_STATE_KEEP_EVENTS` before you do. What has happened at a time stays
+happened: the events of the solution before stay events until the commit, also
+where the new solution lies far from the crossing, and each happens once.
+
 ### Breakpoints and the length of a step
 
 After `update_state`, two functions limit the next step:

@@ -487,6 +487,12 @@ class CompiledDevice final : public Device {
     restart_ = true;
     return true;
   }
+  bool holdsCrossings() const override {
+    return std::ranges::any_of(nextOps_, [](const vams_op_state& s) { return (s.flags & VAMS_OP_CROSSING) != 0; });
+  }
+  void keepEvents() override {
+    for (size_t k = 0; k < acc_.size(); ++k) vams_op_keep_event(&acc_[k], &nextOps_[k]);
+  }
 
   bool chargeSites(std::vector<ChargeSite>& out, std::string&) const override { return out = sites_, true; }
   // (the history of ddt: holdsWaveforms)

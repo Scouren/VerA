@@ -1066,6 +1066,12 @@ static uint32_t state_ctl(void* inst, uint32_t what) {
       d->restart = 1;
       return VAMS_STATE_COMMIT_WAVEFORMS;
     }
+    case VAMS_STATE_KEEP_EVENTS: {
+      vams_op_state* acc = AT(vams_op_state, inst, l.inst_op_acc);
+      const vams_op_state* nx = AT(vams_op_state, inst, l.inst_op_next);
+      for (uint32_t k = 0; k < m->num_op_sites; ++k) vams_op_keep_event(&acc[k], &nx[k]);
+      return VAMS_STATE_KEEP_EVENTS;
+    }
     case VAMS_STATE_REVERT:
       if (m->num_state) memcpy(next, prev, 8u * m->num_state);
       d->reject = 0;

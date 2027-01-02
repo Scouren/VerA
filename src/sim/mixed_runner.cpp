@@ -463,8 +463,11 @@ struct Mixed : RunnerCore {
   // at t, which looks back over the whole step.
   // of the step: short to the waveforms, long enough for the difference of two charges
   static constexpr double kRestart = 1e-6;
-  bool leftLimit(double t) {
-    if (restart > 0.0 || !prev || !device.holdsWaveforms()) return true;
+  double crossed = NAN;  // where leftLimit has found an event inside the step: that point comes first
+  // `crossings`: nobody has solved t with the old values, so what came to be in this step is known from here alone.
+  bool leftLimit(double t, bool crossings = false) {
+    crossed = NAN;
+    if (restart > 0.0 || !prev || !(device.holdsWaveforms() || (crossings && device.holdsCrossings()))) return true;
     PointInfo pi;
     pi.time = t - kRestart * (t - *prev);
     if (!(pi.time > *prev) || !(pi.time < t)) return true;
@@ -479,18 +482,35 @@ struct Mixed : RunnerCore {
     if (controlled()) formStep(pi);
     if (!solution(pi, r)) return false;
     if (controlled()) readSolution();
+    if (crossings) {
+      if (r.retryAt > *prev && r.retryAt < pi.time) return crossed = r.retryAt, true;
+      device.keepEvents();
+    }
     if (!device.acceptWaveforms()) return true;
     restart = t - pi.time;
     if (controlled()) control.accept(pi.time);
     return true;
   }
-  // The point of the tentative solution again: digital values have changed.
-  bool solveAgain() { return leftLimit(*acc) && solve(*acc); }
+  // The point of the tentative solution again: digital values have changed. What has happened at this time stays happened:
+  // the digital half has had the events of that solution, too. (Not in the operating point, which is still settling.)
+  bool solveAgain() {
+    if (prev) device.keepEvents();
+    return leftLimit(*acc) && solve(*acc);
+  }
   // accept(t) where the digital half has already gone to t and changed values there.
   bool acceptChanged(double t) {
-    if (acc && *acc != t && !walk(t, true)) return false;
-    if (acc && *acc != t && !finish()) return false;
-    return stopRun || (leftLimit(t) && solve(t));
+    for (;;) {  // (each round ends later than the one before)
+      if (acc && *acc != t && !walk(t, true)) return false;
+      if (acc && *acc == t && !stopRun) return solveAgain();
+      if (acc && !finish()) return false;
+      if (stopRun) return true;
+      if (!leftLimit(t, true)) return false;
+      if (!std::isfinite(crossed)) return solve(t);
+      early = true;
+      const bool ok = accept(crossed);
+      early = false;
+      if (!ok) return false;
+    }
   }
   // A2D events of the tentative solution: an analog counter above what the last final
   // solution had (and not delivered yet) is an event at the tick nearest the solution.

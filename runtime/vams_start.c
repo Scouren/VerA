@@ -1,11 +1,9 @@
-/* The beginning and the end of what lld links without a C compiler (src/backend/link.cpp, withoutDriver), in place of the C
- * library's crt1.o, crti.o and crtn.o and of GCC's crtbeginS.o and crtendS.o.
+/* The beginning of a program that lld links without a C compiler (src/backend/link.cpp, withoutDriver), in place of the C
+ * library's crt1.o, crti.o and crtn.o.
  *
  * glibc 2.34 and later run the constructors and destructors of a program themselves, so its first instructions only hand
- * __libc_start_main the arguments, as the processor's ABI has them on the stack. A library begins
- * nowhere (--entry=0), so --gc-sections drops _start there, and with it the one mention of main.
- *
- * (Exceptions need nothing here: the unwinder finds the tables of a program or a library by --eh-frame-hdr.) */
+ * __libc_start_main the arguments, as the processor's ABI has them on the stack. A library begins nowhere
+ * (--entry=0), so --gc-sections drops _start there, and with it the one mention of main. vams_unload.c is the other end. */
 #if defined(__x86_64__)
 __asm__(
     ".section .text._start,\"ax\",@progbits\n"
@@ -41,18 +39,3 @@ __asm__(
     "  bl abort\n"
     "  .cfi_endproc\n.size _start, .-_start\n.previous\n");
 #endif
-
-extern int __cxa_atexit(void (*)(void*), void*, void*);
-extern void __cxa_finalize(void*);
-extern char __dso_handle __attribute__((visibility("hidden"))); /* the linker's: this program or library */
-
-/* glibc has it in a static library that only its development package brings. */
-__attribute__((visibility("hidden"))) int atexit(void (*f)(void)) {
-  return __cxa_atexit((void (*)(void*))f, 0, &__dso_handle);
-}
-
-/* The static objects of a library go when it is closed. Nobody else sees to that, and exit() would call destructors
- * whose code is gone. 101, the lowest number that is not the compiler's: after every other destructor function. */
-__attribute__((destructor(101))) static void finalize(void) {
-  __cxa_finalize(&__dso_handle);
-}

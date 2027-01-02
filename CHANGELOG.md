@@ -13,6 +13,14 @@
 - A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
+- In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
+  and programs, in releases too.
+- The time of a `cross` or `above` with tolerances of its own, in a step in which the value stands still behind the level (a `slew` or a clamp that ends there): a mixed-signal design took it
+  nanoseconds too late without a word, an analog one ended with an error. `vera --run` and programs, in releases too.
+- A tolerance of `cross` or `above` that no time can meet, because neighbouring doubles are farther apart (`1e-30` at 3 ns): the run ended with "an event ... was located at ..., not inside", or,
+  in a mixed-signal design with `//! tolerance`, the event came late. It comes once, as near as a time can tell. `vera --run` and programs, in releases too.
+- A crossing that a digital value makes by a jump was missed if the voltage was on the same side of the level at the last time point before (`cross`, `above`): `vera --run` and programs, in
+  releases too.
 - A device of `--emit=core` with an array that it reads or writes at a computed index could not be compiled by another LLVM than VerA's own (LLVM 22, `zig cc`): a name that LLVM writes in another way since
   then. In releases too.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state, a text or what `watch` says (`if (analysis("tran")) $bound_step(1n);`)
@@ -23,7 +31,8 @@
 
 - `--emit=core --digital` writes a Verilog design as LLVM IR text, with a record of its pins and three entries: `open`, `turn`, `close`. The simulator calls `turn` at its accepted points and
   learns what the pins are and when something digital happens next. It links with `libvamscore.a`, one object with the digital kernel, by any C compiler ([docs/core-mixed.md](docs/core-mixed.md)).
-  The digital half of a Verilog-AMS design is to come the same way.
+- A Verilog-AMS design is a device and a digital file: `--emit=core` gives the analog half, whose digital values are fields and whose probes and events for the digital half are states, and `--digital` the
+  other one with the lists that say which. Such a device has the interface version 16; all others are what they were.
 
 **`--emit=core` has interface version 15**
 
@@ -34,10 +43,12 @@
 - `noise_table` and `noise_table_log`: generators of a kind of their own, and the entry `noise_knots`. A table that is not known while the model is compiled is named (`omitted`, VA0911).
 - `--messages` writes what the source prints, as an object of its own: a format for each `$strobe` and its kind, and an entry that gives the numbers. Before, text was dropped.
 - The layout says what each unknown is called, whether one device with a multiplier is many side by side (`copies`, in place of `limits_by_card`), and who reads the state (`remembers`).
-  `copies` is 1 as well where only output variables and printed texts read `$mfactor` (PSP103, HiSIM2, HiSIM_HV).
+  `copies` is 1 as well where only output variables and printed texts read `$mfactor` (PSP103, HiSIM2, HiSIM_HV). `remembers` is 1 as well where the numbers that a switch of the card can have
+  rule out that a state is read before it is assigned (BSIM4), and 3 where a state decides about a `$fatal`.
 - Mended: `$discontinuity(-1)`, by which a model says that an iterate is no solution (LRM 9.17.1), was dropped without a word. The evaluation returns the flag 4 now, as where a
   point was limited, and the layout says which devices can (`rejects`).
 - A task that nobody registered (`$name;`) is a warning, as elsewhere. A function still is an error.
+- `$discontinuity(0)` and those of a higher degree have a warning (VA0913) where they run by no event: nothing tells the simulator of them. What an event does it learns by `jumped`.
 - What a device answers by itself has a warning (VA0912): `$port_connected`, `$xposition` and its like, `$simprobe`, a `$simparam` in the default of a parameter. `$simparam("iteration")`
   is refused.
 - `transition` and `slew` let a small signal pass as it is (LRM 4.5.8, 4.5.9). Such a device has the field `$analysis`.
@@ -50,7 +61,8 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
-- Compiling a design whose dump shows a net chosen at run time among many instances (`q[sel]` of 40) takes half as long.
+- Compiling a design with a value change dump takes less where instances repeat: what the dump looks at is compiled once for equal ones. 40 instances of a block of 60 lines: 7 s for 80 (half of
+  it was a single function, for a net chosen at run time among all of them, `q[sel]`); a mesh of 36 routers a third less.
 
 **Installing**
 

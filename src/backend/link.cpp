@@ -307,7 +307,7 @@ std::vector<std::string> libraryCxx(const CodegenOptions& options) {
 }
 
 // Makes `plan` one for lld alone, if all is there that the C compiler would add: an lld, and beside the run-time libraries
-// runtime/vams_start.c and GCC's own, of the version that compiled them, as a release has them (tools/release/stage.sh).
+// libvamsstart.a and GCC's own, of the version that compiled them, as a release has them (tools/release/stage.sh).
 // The C library is the system's, which this process has loaded: the output names it, and the loader for thread-local
 // storage, as far as it uses them. A driver that the user names (--linker) is taken at their word.
 bool withoutDriver(LinkPlan& plan, bool shared, const CodegenOptions& options, const TargetInfo& target) {

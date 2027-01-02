@@ -4,13 +4,14 @@
 #include <memory>
 #include <utility>
 
+#include "../ir/amir_rebuild.h"
 #include "kernel/card_only.h"
 #include "vams/backend/codegen.h"
 #include "vams/ir/control_deps.h"
 
 namespace vams {
 
-// Whether anything but the output variables hangs on the analysis: a current, a state, a text, what `watch` says. (A model that computes
+// Whether anything but the output variables hangs on the analysis: a current, a state (whoever reads it), a text, what `watch` says. (A model that computes
 // values to be shown under analysis("static") computes them at every point, and has no field for it.)
 static bool hangsOnAnalysis(const AmirModule& m) {
   const std::vector<ir::Inst>& insts = m.body.insts;
@@ -20,6 +21,7 @@ static bool hangsOnAnalysis(const AmirModule& m) {
     if (static_cast<AOp>(insts[i].op) == AOp::CallN && static_cast<Builtin>(insts[i].a) == Builtin::Analysis)
       on[i] = asksForAnalysis(m, insts[i]), any = any || on[i];
   if (!any) return false;
+  const std::vector<uint8_t> written = be::storedFirst(m);  // (any other one that is kept is a state)
   ControlDeps control(m.body);
   auto chooses = [&](uint32_t block) {
     const ir::Inst& end = insts[m.body.blocks[block].first + m.body.blocks[block].count - 1];
@@ -42,7 +44,7 @@ static bool hangsOnAnalysis(const AmirModule& m) {
         if (op == AOp::Phi)
           for (const uint32_t from : b.pred) is = is || (from != kNone32 && (chooses(from) || decided(from)));
         if (op == AOp::Store) {
-          if ((is || by) && m.core.asked(in.a)) return true;
+          if ((is || by) && (m.core.asked(in.a) || (m.memory[in.a].retained && !written[in.a]))) return true;
           if ((is || by) && !std::exchange(memory[in.a], 1))
             more = true;  // (read by nothing else, it is one to be shown)
           continue;
@@ -98,6 +100,29 @@ std::unique_ptr<AmirModule> coreModule(const AmirModule& given, const std::funct
   if (others || analysis)
     coreOperators(write(), intern,
                   {.initial = others, .others = false, .nets = false, .read = nullptr, .analysis = analysis});
+  // That a solution uses a digital value with x or z bits is an error (LRM 7.3.2), which a state says.
+  const auto known = [](const ir::Inst& in) {
+    return static_cast<AOp>(in.op) == AOp::CallN && static_cast<Builtin>(in.a) == Builtin::KnownBits;
+  };
+  if (std::ranges::none_of((out ? *out : given).body.insts, known)) return out;
+  AmirModule& to = write();
+  const uint32_t says = to.core.noValue = static_cast<uint32_t>(to.memory.size());
+  to.memory.push_back({intern("$novalue"), Type::Real, to.memoryCells(), 1, {0.0}});
+  to.core.told.push_back(says);
+  auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
+    if (i == 0) nb.effect(AOp::Store, says, kNone32, nb.zero());
+  };
+  auto replace = [&](AmirBuilder& nb, const AmirModule& old, uint32_t i, uint32_t, uint32_t list, uint32_t) {
+    if (!known(old.body.insts[i])) return kNone32;
+    const uint32_t value = nb.inst(list).a,
+                   unknown = nb.inst(nb.inst(list).b).a;  // (its bits; which of them are x or z)
+    const uint32_t some = nb.value(AOp::CmpNe, Type::Integer, unknown, nb.constant(0.0, Type::Integer));
+    nb.effect(AOp::Store, says, kNone32,
+              nb.value(AOp::Select, Type::Real, some, nb.constant(1.0), nb.value(AOp::Load, Type::Real, says)),
+              old.body.origin[i]);
+    return value;
+  };
+  rebuildAmir(to, after, replace, FpModel::Exact);
   return out;
 }
 

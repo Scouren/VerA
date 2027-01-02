@@ -159,6 +159,11 @@ class Operators {
   uint32_t transition(Writer& w, const std::vector<uint32_t>& args);
   uint32_t slew(Writer& w, const std::vector<uint32_t>& args);
   uint32_t delay(Writer& w, const std::vector<uint32_t>& args);
+  uint32_t mixedLevel(Writer& w, const std::string& name, uint32_t x, uint32_t on, uint32_t ups, uint32_t downs,
+                      const std::vector<uint32_t>& args, size_t tolerances);
+  // The time of the value that a waveform's variables hold: of the last accepted point, and in a mixed device of the first solution of this
+  // time, from which they go on (docs/core-mixed.md, `carried`).
+  uint32_t since(Writer& w) { return m.core.mixed ? w.choose(again_, now_, before_) : before_; }
   uint32_t zi(Writer& w, const ir::Inst& call, const std::vector<uint32_t>& args);
   // Whether the analysis, two numbers of the instance, is one of those that the call names; the first of them.
   uint32_t analysis(Writer& w, const ir::Inst& call);
@@ -182,6 +187,7 @@ class Operators {
   uint32_t now_ = kNone32, before_ = kNone32, some_ = kNone32, runs_ = kNone32, moving_ = kNone32, fires_ = kNone32;
   // ... for the output of a waveform: in a small signal around a point it follows its input (LRM 4.5.8, 4.5.9), as where time stands still.
   uint32_t waves_ = kNone32;
+  uint32_t again_ = kNone32;  // of a mixed device: whether this is no longer the first solution of its time
 };
 
 Operators::What Operators::whatOf(uint32_t i) {
@@ -278,8 +284,57 @@ uint32_t Operators::level(Writer& w, uint32_t site, const std::vector<uint32_t>&
   return w.either(w.is(AOp::CmpGe, value, w.real(0.0)), landed(w, site));
 }
 
+// A level in a mixed device, where a time can have several solutions (docs/core-mixed.md), from below (`ups`) and from above. `side`: where the
+// value was at the last point, 0 on the level. Of the first solution of this time, which goes on to the others (`carried`): `first`, where that
+// one has it, for a digital value can make it jump from there; `hair`, how far beside the level it still counts as there, 0 if it does not.
+// What has been reached stays so, by its bit in `$landed`.
+uint32_t Operators::mixedLevel(Writer& w, const std::string& name, uint32_t x, uint32_t on, uint32_t ups,
+                               uint32_t downs, const std::vector<uint32_t>& args, size_t tolerances) {
+  const uint32_t side = places.variable(name, 0.0), first = places.variable(name + "first", 0.0),
+                 hair = places.variable(name + "hair", 0.0), zero = w.real(0.0);
+  for (const uint32_t v : {first, hair}) m.core.carried.push_back(v);
+  auto size = [&](uint32_t v) {
+    return w.call(Builtin::Abs, v);
+  };
+  const uint32_t was = w.load(side), from = w.choose(again_, w.load(first), zero), beside = w.load(hair);
+  const uint32_t up = w.both(ups, w.is(AOp::CmpLt, was, zero)), down = w.both(downs, w.is(AOp::CmpGt, was, zero)),
+                 value = w.choose(up, x, w.choose(down, w.neg(x), w.real(-kNever)));
+  const uint32_t jumps = w.either(w.both(w.both(ups, w.is(AOp::CmpLt, from, zero)), w.is(AOp::CmpGe, x, zero)),
+                                  w.both(w.both(downs, w.is(AOp::CmpGt, from, zero)), w.is(AOp::CmpLe, x, zero)));
+  const uint32_t asked = w.choose(on, w.choose(jumps, size(x), value), w.real(-kNever)),
+                 hit = w.both(on, level(w, sites_++, args, tolerances, asked));
+  // At the level the value is on no side until it has left it. A simulator puts the point a little before the level or behind it: within a
+  // hundredth of the way, short of it. A later solution is at the level if the first one was, and no farther away; on both sides, for
+  // where the digital half has answered the way may turn. All else has gone, and the way back is a crossing of its own.
+  const uint32_t stood = w.is(AOp::CmpEq, was, zero),
+                 within = w.choose(again_, w.add(beside, w.mul(w.real(1e-5), size(was))),
+                                   w.choose(stood, beside, w.mul(w.real(0.01), size(was)))),
+                 shortOf = w.no(w.is(AOp::CmpGt, value, zero)),
+                 at =
+                     w.both(w.is(AOp::CmpLe, size(x), within), w.either(stood, w.both(hit, w.either(shortOf, again_)))),
+                 left = w.choose(at, zero, x);
+  // (The first solution may be behind the level by as much, which the later ones have to know.)
+  const uint32_t near = w.either(at, w.both(hit, w.is(AOp::CmpLe, size(x), w.mul(w.real(0.01), size(was)))));
+  w.store(side, left), w.store(first, w.choose(near, zero, x)),
+      w.store(hair, w.choose(near, w.mul(w.real(1.01), size(x)), zero));
+  const uint32_t fire = w.both(fires_, hit);
+  jump(w, fire);
+  return fire;
+}
+
 // cross(x, dir, time_tol, expr_tol, enable)
 uint32_t Operators::cross(Writer& w, const std::vector<uint32_t>& args) {
+  if (m.core.mixed) {
+    const uint32_t x = args[0], zero = w.real(0.0), yes = w.nb.constant(1.0, Type::Integer);
+    uint32_t on = w.both(some_, moving_), ups = yes, downs = yes;
+    if (args.size() > 4 && args[4] != kNone32) on = w.both(on, w.is(AOp::CmpNe, args[4], zero));
+    if (args.size() > 1 && args[1] != kNone32) {
+      const uint32_t any = w.is(AOp::CmpEq, args[1], zero);
+      ups = w.either(any, w.is(AOp::CmpEq, args[1], w.real(1.0)));
+      downs = w.either(any, w.is(AOp::CmpEq, args[1], w.real(-1.0)));
+    }
+    return mixedLevel(w, own("cross"), x, on, ups, downs, args, 2);
+  }
   const uint32_t side = places.variable(own("cross"), 0.0), was = w.load(side), x = args[0], zero = w.real(0.0);
   uint32_t on = some_, up = w.is(AOp::CmpLt, was, zero), down = w.is(AOp::CmpGt, was, zero);
   if (args.size() > 4 && args[4] != kNone32) on = w.both(on, w.is(AOp::CmpNe, args[4], zero));
@@ -300,6 +355,13 @@ uint32_t Operators::cross(Writer& w, const std::vector<uint32_t>& args) {
 
 // above(x, time_tol, expr_tol, enable)
 uint32_t Operators::above(Writer& w, const std::vector<uint32_t>& args) {
+  if (m.core.mixed) {
+    const uint32_t x = args[0], yes = w.nb.constant(1.0, Type::Integer);
+    const uint32_t enabled = args.size() > 3 && args[3] != kNone32 ? w.is(AOp::CmpNe, args[3], w.real(0.0)) : yes;
+    const uint32_t at = w.both(w.both(w.no(some_), enabled), w.is(AOp::CmpGe, x, w.real(0.0)));
+    return w.either(
+        mixedLevel(w, own("above"), x, w.both(some_, enabled), yes, w.nb.constant(0.0, Type::Integer), args, 1), at);
+  }
   const uint32_t side = places.variable(own("above"), 0.0), was = w.load(side), x = args[0], zero = w.real(0.0);
   uint32_t comes = w.both(some_, w.is(AOp::CmpLt, was, zero)), first = w.both(w.no(some_), w.is(AOp::CmpGe, x, zero));
   if (args.size() > 3 && args[3] != kNone32) {
@@ -326,9 +388,11 @@ uint32_t Operators::lastCrossing(Writer& w, const std::vector<uint32_t>& args) {
     down = w.both(down, w.either(any, w.is(AOp::CmpEq, args[1], w.real(-1.0))));
   }
   const uint32_t hit = w.both(w.both(fires_, moving_), w.either(up, down));
-  const uint32_t at = w.add(before_, w.mul(w.sub(now_, before_), w.div(w.sub(zero, was), w.sub(x, was))));
+  const uint32_t from = since(w);
+  const uint32_t at = w.add(from, w.mul(w.sub(now_, from), w.div(w.sub(zero, was), w.sub(x, was))));
   const uint32_t y = w.choose(hit, at, old);
   w.store(side, x), w.store(when, y);
+  for (const uint32_t v : {side, when}) m.core.carried.push_back(v);
   jump(w, hit);
   return y;
 }
@@ -407,8 +471,9 @@ uint32_t Operators::analysis(Writer& w, const ir::Inst& call) {
 
 // slew(x, max_pos_rate, max_neg_rate)
 uint32_t Operators::slew(Writer& w, const std::vector<uint32_t>& args) {
-  const uint32_t out = places.variable(own("slew"), 0.0), was = w.load(out), x = args[0], zero = w.real(0.0),
-                 dt = w.sub(now_, before_);
+  const std::string name = own("slew");
+  const uint32_t out = places.variable(name, 0.0), was = w.load(out), x = args[0], zero = w.real(0.0),
+                 dt = w.sub(now_, since(w));
   const bool up = args.size() > 1 && args[1] != kNone32, down = args.size() > 2 && args[2] != kNone32;
   uint32_t y = x;
   // (a rate of 0, or an infinite one: no limit)
@@ -421,6 +486,7 @@ uint32_t Operators::slew(Writer& w, const std::vector<uint32_t>& args) {
   if (up) bound(args[1], true);
   if (down || up) bound(down ? args[2] : args[1], false);
   w.store(out, y);
+  m.core.carried.push_back(out);
   return y;
 }
 
@@ -436,6 +502,7 @@ uint32_t Operators::transition(Writer& w, const std::vector<uint32_t>& args) {
   const uint32_t n = w.nb.isConst(td, &constant) && constant == 0.0 ? 1 : kRamps;
   const std::string name = own("ramp");
   const uint32_t input = places.variable(name + "in", 0.0), base = places.variable(name + "from", 0.0);
+  for (const uint32_t v : {input, base}) m.core.carried.push_back(v);
   struct Ramp {
     uint32_t start, end, target;
   };
@@ -444,6 +511,7 @@ uint32_t Operators::transition(Writer& w, const std::vector<uint32_t>& args) {
     const std::string of = name + "_" + std::to_string(k);
     held.push_back(
         {places.variable(of + "s", kNever), places.variable(of + "e", kNever), places.variable(of + "v", 0.0)});
+    for (const uint32_t v : {held[k].start, held[k].end, held[k].target}) m.core.carried.push_back(v);
     ramps.push_back({w.load(held[k].start), w.load(held[k].end), w.load(held[k].target)});
   }
   const uint32_t from = w.load(base);
@@ -728,6 +796,8 @@ bool Operators::run() {
   for (AmirModule& s : m.setup) s.nets = m.nets;
   const size_t variables = m.memory.size();
   const uint32_t last = remembers ? places.variable("$last", -kNever) : kNone32;
+  const uint32_t solved = m.core.mixed && remembers && which_.others ? places.variable("$solved", -kNever) : kNone32;
+  if (solved != kNone32) m.core.carried.push_back(solved);
   const bool ours = m.memory.size() != variables;  // (else the first of the two runs over a module has its store)
   auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
     if (i != 0) return;
@@ -747,6 +817,7 @@ bool Operators::run() {
                                            w.is(AOp::CmpEq, which, w.real(VAMS_ANALYSIS_NOISE)))));
     }
     fires_ = w.asked(Builtin::Analysis, nb.constant(fires, Type::String), Type::Integer);
+    if (m.core.mixed) again_ = w.is(AOp::CmpEq, w.load(solved), now_), w.store(solved, now_);
     w.store(last, now_);
   };
   uint32_t noises = 0;
@@ -809,6 +880,27 @@ bool Operators::run() {
 
 bool coreOperators(AmirModule& m, const std::function<Symbol(std::string_view)>& intern, const CoreOperators& which) {
   return Operators(m, intern, which).run();
+}
+
+void coreGiven(AmirModule& m, const std::vector<CoreGiven>& cells) {
+  for (const CoreGiven& g : cells) {
+    m.core.given.emplace_back(m.memory[g.variable].first + g.element,
+                              kCoreFields + static_cast<uint32_t>(m.core.fields.size()));
+    m.core.fields.push_back({g.name, g.standard});
+  }
+  const size_t first = m.core.given.size() - cells.size();
+  auto after = [&](AmirBuilder& nb, const AmirModule&, uint32_t i, uint32_t, const uint32_t*) {
+    if (i != 0) return;
+    Writer w{nb, 0};
+    for (size_t k = 0; k < cells.size(); ++k) {
+      const AmirModule::MemoryVar& v = m.memory[cells[k].variable];
+      uint32_t value = w.field(m.core.given[first + k].second);
+      if (v.type == Type::Integer) value = nb.value(AOp::RealToInt, Type::Integer, value);
+      nb.effect(AOp::Store, cells[k].variable, v.count > 1 ? nb.constant(cells[k].element, Type::Integer) : kNone32,
+                value, 0);
+    }
+  };
+  if (!cells.empty()) rebuildAmir(m, after, kNoReplacement);
 }
 
 }  // namespace vams

@@ -35,6 +35,7 @@ struct CoreFacts {
   std::vector<std::string> unknownNames;
   std::array<uint32_t, 3> bounding{kNone32, kNone32, kNone32};        // boundingStates: by the number of a state
   std::vector<std::pair<uint32_t, uint32_t>> conductive, capacitive;  // the partials the model declares: row and column
+  CoreAcross across;
 };
 // vams_core_layout.bounding_states.
 inline std::string boundingText(const std::array<uint32_t, 3>& states) {
@@ -58,6 +59,9 @@ struct CoreUnit : private CoreMachine, Unit {
 std::expected<CoreText, std::string> makeCore(const ModelInput& in, const StringInterner& strings,
                                               const CodegenOptions& options, const TargetInfo& host,
                                               const std::string& name, CoreFacts* facts);
+
+// vams_core_layout.remembers of a module with that many states (core_remembers.cpp).
+int remembers(const AmirModule& m, size_t states);
 
 // The private constants of a text, `@core.<name>`.
 struct CoreTables {

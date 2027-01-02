@@ -183,12 +183,35 @@ static void locateCrossing(const vams_step* step, const vams_op_state* acc, vams
     return;
   double dt = eventStep(step), t = step->abstime;
   double tc = (t - dt) + acc->a / (acc->a - x) * dt;
-  bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
-  if (!late) return;
+  // (No tolerance is finer than this: some fifty doubles of a time. In a shorter step the value may not move by one rounding.)
+  const double finest = 1e-14 * t;
+  const bool late = (ttol > 0.0 && t - tc > ttol) || (etol > 0.0 && std::fabs(x) > etol);
+  if (!late || t - tc <= finest) return;
   double d = ttol > 0.0 ? ttol : t - tc;
   if (etol > 0.0) d = std::min(d, etol * dt / std::fabs(x - acc->a));
-  requestRetry(next, tc + d / 2.0);
+  requestRetry(next, tc + std::max(d, finest) / 2.0);
 }
+
+// The side of the level that x is on for the next step. Where the event has been at this time already and the digital half has answered
+// it, the point is solved again from a millionth of the step before (MixedRunner::leftLimit), and x, which goes another way from there,
+// can end a hair beside the level. It is on the level, and crosses nothing from there, also at the next points while it is no farther away:
+// it may hardly move on. (`breakpoint` of this site's state: how far that is.)
+static void leaveSide(const vams_op_state* acc, vams_op_state* next, double x) {
+  const bool happened = (acc->flags & VAMS_OP_HAPPENED) != 0;
+  const double hair = happened ? 1e-5 * std::fabs(acc->a) : acc->a == 0.0 ? acc->breakpoint : 0.0;
+  const bool there = std::fabs(x) <= hair;
+  next->a = there ? 0.0 : x;
+  next->breakpoint = !there ? 0.0 : happened ? 2.0 * std::fabs(x) : hair;
+}
+
+// Where x comes from: the last point or, where a digital value has made it jump at this time, the first solution of it.
+struct From {
+  bool below, above;
+  explicit From(const vams_op_state* acc) : below(acc->a < 0.0), above(acc->a > 0.0) {
+    if (!(acc->flags & VAMS_OP_LEFT) || std::fabs(acc->b) <= 1e-5 * std::fabs(acc->a)) return;
+    below = below || acc->b < 0.0, above = above || acc->b > 0.0;
+  }
+};
 
 // cross(x, dir, time_tol, expr_tol, enable): x goes through zero between two transient
 // points, in the direction `dir` names (LRM 5.10.3.1).
@@ -198,9 +221,10 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 4, 1.0);
   bool moving = stepping(step, acc);
-  bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
+  const From from(acc);
+  bool rising = moving && from.below && x >= 0.0, falling = moving && from.above && x <= 0.0;
   next->valid = 1;
-  next->a = x;
+  leaveSide(acc, next, x);
   // LRM 5.10.3.1: a direction other than -1, 0 and +1 generates no event.
   bool fire = enable != 0.0 && ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)));
   if (fire && !(acc->flags & VAMS_OP_HAPPENED)) locateCrossing(step, acc, next, args, nargs, 2);
@@ -214,9 +238,9 @@ double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_st
   clearPartials(partials, nargs);
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), enable = arg(args, nargs, 3, 1.0);
-  bool fire = x >= 0.0 && (!acc->valid || acc->a < 0.0);
+  bool fire = x >= 0.0 && (!acc->valid || From(acc).below);
   next->valid = 1;
-  next->a = x;
+  leaveSide(acc, next, x);
   if (fire && enable != 0.0 && acc->valid && !(acc->flags & VAMS_OP_HAPPENED))
     locateCrossing(step, acc, next, args, nargs, 1);
   return eventIs(enable != 0.0 && fire, acc, next);

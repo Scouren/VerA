@@ -153,6 +153,7 @@ class CoreModel : CoreTables {
     return std::ranges::any_of(cells, [&](uint32_t c) { return constantText(m, c) == kStaticField; });
   });
   std::vector<uint32_t> fieldColumn;  // per AmirModule::Core::fields: its column
+  const uint32_t version = m.core.mixed ? VAMS_CORE_DIGITAL_VERSION : kVersion;
   CoreLimits limited;
 };
 
@@ -587,60 +588,6 @@ static bool readsMultiplier(const AmirModule& m) {
   return !does || std::ranges::any_of(does->body.insts, reads);
 }
 
-// vams_core_layout.remembers, by what the variables that carry something from one point to the next can reach: a value, or what
-// decides between values. Who goes by a flow that the module has contributed itself, or a loop, is not followed any further: 3.
-static int remembers(const AmirModule& m, size_t states) {
-  if (!states) return 0;
-  constexpr uint8_t kNow = 1, kCharge = 2;  // it reads one as it is; a charge that is made of it does
-  const std::vector<ir::Inst>& insts = m.body.insts;
-  const std::vector<uint8_t> written = storedFirst(m);
-  std::vector<uint8_t> on(insts.size(), 0), memory(m.memory.size(), 0);
-  for (uint32_t k = 0; k < m.memory.size(); ++k) memory[k] = m.memory[k].retained && !written[k] ? kNow : 0;
-  uint8_t all = 0;
-  ControlDeps control(m.body);
-  for (bool more = true; more;) {
-    more = false;
-    auto grow = [&](uint8_t& to, uint8_t bits) {
-      if ((to | bits) != to) to |= bits, more = true;
-    };
-    for (uint32_t k = 0; k < m.body.blocks.size(); ++k) {
-      uint8_t decided = 0;
-      for (uint32_t from : control.of(k))
-        decided |= on[insts[m.body.blocks[from].first + m.body.blocks[from].count - 1].a];
-      for (uint32_t i = m.body.blocks[k].first; i < m.body.blocks[k].first + m.body.blocks[k].count; ++i) {
-        const ir::Inst& in = insts[i];
-        uint8_t bits = 0;
-        eachOperand(in, [&](uint32_t v) { bits |= on[v]; });
-        switch (static_cast<AOp>(in.op)) {
-          case AOp::Load: bits |= memory[in.a]; break;
-          case AOp::Store: grow(memory[in.a], bits | decided); break;
-          case AOp::Ddt: bits = bits ? kCharge : 0; break;
-          case AOp::Phi:  // (what chose between its inputs)
-            for (uint32_t from : m.body.blocks[k].pred)
-              if (from != kNone32) {
-                for (uint32_t by : control.of(from))
-                  bits |= on[insts[m.body.blocks[by].first + m.body.blocks[by].count - 1].a];
-                const ir::Inst& end = insts[m.body.blocks[from].first + m.body.blocks[from].count - 1];
-                if (static_cast<AOp>(end.op) == AOp::CondBr) bits |= on[end.a];
-              }
-            break;
-          case AOp::FlowProbe:
-          case AOp::FlowProbeKeyed: bits |= all; break;
-          case AOp::ContribFlow:
-          case AOp::ContribPotential:
-          case AOp::ContribKeyed:
-          case AOp::ContribIndirect: grow(all, static_cast<uint8_t>(bits | (decided ? kNow : 0))); break;
-          case AOp::JacResist: grow(all, bits ? kNow : 0); break;
-          case AOp::JacReact: grow(all, bits ? kCharge : 0); break;
-          default: break;
-        }
-        grow(on[i], bits);
-      }
-    }
-  }
-  return all & kNow ? 3 : all & kCharge ? 2 : 1;
-}
-
 // The name of an unknown: its net's, or of the flow that it is.
 std::string CoreModel::unknownName(uint32_t node) const {
   auto netName = [&](uint32_t net) {
@@ -662,16 +609,24 @@ void CoreModel::layout() {
   std::vector<uint32_t> cellOf;
   size_t jumped = VAMS_CORE_NO_STATE;
   const std::vector<uint8_t> written = storedFirst(m);
+  CoreAcross& across = facts.across;
+  across.stateOf.assign(cells.size(), kNone32), across.fieldOf = across.stateOf;
   for (uint32_t k = 0; k < m.memory.size(); ++k) {
     const AmirModule::MemoryVar& v = m.memory[k];
+    const bool told = k == m.core.jumped || std::ranges::contains(m.core.told, k);  // (somebody outside reads it)
     for (uint32_t j = 0; j < v.count && v.first + j < cells.size(); ++j) {
       if (j < v.init.size()) cells[v.first + j] = v.init[j];
-      if (v.retained && (!written[k] || k == m.core.jumped)) {
+      if (v.retained && (!written[k] || told)) {
         if (k == m.core.jumped) jumped = state.size();
+        if (k == m.core.noValue) across.noValue = static_cast<uint32_t>(state.size());
+        if (std::ranges::contains(m.core.carried, k)) across.carried.push_back(static_cast<uint32_t>(state.size()));
+        if (std::ranges::contains(m.core.kept, v.first + j)) across.kept.push_back(static_cast<uint32_t>(state.size()));
+        across.stateOf[v.first + j] = static_cast<uint32_t>(state.size());
         cellOf.push_back(v.first + j), state.push_back(cells[v.first + j]);
       }
     }
   }
+  for (const auto& [cell, place] : m.core.given) across.fieldOf[cell] = fieldColumn[place - kCoreFields];
   facts.cellOf = cellOf, facts.state = state, facts.bounding = boundingStates(m, cellOf);
   set("state", state.size()), set("cells", cells.size());
   table("cells", numbers("double", cells));
@@ -717,7 +672,7 @@ void CoreModel::layout() {
       "i64 {}, i64 {}, i32 {}, i32 {}, {}, i8 {}, i32 {}, i32 {}, i32 {}, ptr @core.outputs, "
       "ptr @core.stamps, ptr @core.generators, ptr {}, ptr @core.fieldValues, ptr @core.fieldNames, ptr "
       "@core.state, ptr @core.unknownNames, ptr {}, ptr {}, i32 {}, i8 {}, i8 {}, i8 {}, i8 {} }}\n",
-      v("symbol"), kVersion, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
+      v("symbol"), version, text(name), counts, v("flows"), v("seeds"), v("words"), state.size(),
       boundingText(facts.bounding), facts.remembers, v("outputs"), v("stamps"), v("preparedWords"), v("omittedAt"),
       watches.empty() ? "@core.unknownNames" : "@core.watches", delays.empty() ? "@core.unknownNames" : "@core.delays",
       static_cast<uint32_t>(jumped), watches.size(), delays.size(), m.core.sampled ? 1 : 0, rejects(m) ? 1 : 0);
@@ -858,7 +813,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
     return std::unexpected("it has more than 63 unknowns, or a card of more than 60,000 numbers");
   if (!lanes.table.ac.empty() || !lanes.table.dyn.empty())
     return std::unexpected("it has a source or a delay of small signals");
-  values["symbol"] = std::format("vera_v{}_{}__", kVersion, name);
+  values["symbol"] = std::format("vera_v{}_{}__", version, name);
   unknowns();
   outputs();
   sources();
@@ -964,7 +919,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   // missed at every element.
   constexpr size_t kFewOutputs = 48;
   values["sharedLoop"] = std::stoull(values.at("outputs")) <= kFewOutputs ? ", !llvm.loop !900000" : "";
-  std::string out = std::format("; model {}, made by vera --emit=core, interface version {}\n", name, kVersion);
+  std::string out = std::format("; model {}, made by vera --emit=core, interface version {}\n", name, version);
   out += portableIr(textOf(x.mod)) + std::string(kCoreTypes);
   for (const auto& [intrinsic, declaration] : kCoreIntrinsics)
     if (!LLVMGetNamedFunction(x.mod, intrinsic.data())) out += declaration;
@@ -992,7 +947,7 @@ std::expected<CoreText, std::string> CoreModel::make() {
   out += std::format("\n@{} = constant i8 0\n", facts.made);
   if (std::string error = mistakeInIr(out); !error.empty()) return std::unexpected(error);
   facts.nodeOf = nodeOf;
-  return CoreText{std::move(out), std::move(limited.dropped)};
+  return CoreText{std::move(out), std::move(limited.dropped), facts.across};
 }
 
 }  // namespace

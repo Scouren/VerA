@@ -1,0 +1,25 @@
+//@ args: --run
+// A crossing that a digital value makes by a jump. V(a) = 5 - 0.5e9 t falls below 2 V at 6 ns, which nobody waits for, so that no point is
+// there; at 10 ns the digital half lifts it from 0 to 4 V, and it goes through 2 V upwards: once in each half, though V(a) was above 2 V at
+// the last point, too. V(b) is the same upside down. At 16 ns V(a) jumps back from 1 to -3 V, which crosses nothing.
+// rounds: 20e-9 20e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module crossing_by_a_jump;
+  electrical a, b; reg s = 0; integer up = 0, down = 0, over = 0, aup, adown, aover;
+  initial begin #10 s = 1; #6 s = 0; #2 $display("digital %0d %0d %0d, analog %0d %0d %0d", up, down, over, aup, adown, aover); end
+  always @(cross(V(a) - 2.0, 1)) begin up = up + 1; $display("%0t up", $time); end
+  always @(cross(V(b) + 2.0, -1)) begin down = down + 1; $display("%0t down", $time); end
+  always @(above(V(a) - 2.0)) begin over = over + 1; $display("%0t above", $time); end
+  analog begin
+    @(initial_step) begin aup = 0; adown = 0; aover = 0; end
+    V(a) <+ 5.0 - 0.5e9 * $abstime + (s ? 4.0 : 0.0);
+    V(b) <+ 0.5e9 * $abstime - 5.0 - (s ? 4.0 : 0.0);
+    @(cross(V(a) - 2.0, 1)) aup = aup + 1;
+    @(cross(V(b) + 2.0, -1)) adown = adown + 1;
+    @(above(V(a) - 2.0)) aover = aover + 1;
+  end
+endmodule
+//! print none
+//! time 0, 1n, 20n
+//! solve

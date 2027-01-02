@@ -1,0 +1,19 @@
+//@ args: --run
+// Time tolerances that no two neighbouring doubles meet (4e-25 s apart at 3 ns). v jumps over 0 V at 3.3 ns, once. c, a picofarad, rises by 1 V/ns
+// to 0.7 V and falls by 0.5 V/ns to 0.2 V, as the digital half answers: up at 0.7 ns and every 1.5 ns from there, down a nanosecond later; 5 of each in 8 ns.
+// rounds: 8e-9 2e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module crossing_finer_than_time;
+  electrical v, c; reg s = 1; integer jumps = 0, ups = 0, downs = 0;
+  always @(cross(V(v), 1, 1e-30)) begin jumps = jumps + 1; $display("jump %0d at %.3f", jumps, $realtime); end
+  always @(cross(V(c) - 0.7, 1, 1e-30)) begin ups = ups + 1; s = 0; $display("up %0d at %.3f", ups, $realtime); end
+  always @(cross(V(c) - 0.2, -1, 1e-30, 1e-30)) begin downs = downs + 1; s = 1; $display("down %0d at %.3f", downs, $realtime); end
+  analog begin
+    V(v) <+ $abstime >= 3.3n ? 3.0 : -1.0;
+    I(c) <+ 1p * ddt(V(c)) + (analysis("static") ? V(c) : s ? -1m : 0.5m);
+  end
+endmodule
+//! print none
+//! time 0, 2n, 4n, 6n, 8n
+//! solve

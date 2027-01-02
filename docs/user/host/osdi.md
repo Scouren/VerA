@@ -90,6 +90,7 @@ analysis.
 |---|---|
 | a located event | a device cannot refuse a step and name a time. `cross` and `above` are seen late; a `timer` is met, because it bounds the step |
 | `@(final_step)`, the name of the analysis | no field for them |
+| `$discontinuity(0)` and above | OSDI 0.4 has no place for it: the simulator finds the jump by its own control of the steps. VerA does not warn. `$discontinuity(-1)` is told, as a limit that has moved |
 | domain errors | `ln(-1)` gives NaN, as in SPICE devices |
 | a response that is no charge's | `idt` and `laplace_*` with coefficients of the card are exact in `ac`, as nets of their own. `absdelay`, `zi_*`, `idtmod` and `ac_stim` are not, and VerA warns (VA0907). `--osdi-absdelay=pade` turns a delay of the card into a rational filter, which has a phase |
 | correlated noise | each source stands alone |

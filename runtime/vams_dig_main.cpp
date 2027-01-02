@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cmath>
 #include <cstring>
+#include <memory>
 
 #include "vams_dig.h"
 
@@ -144,15 +145,12 @@ ProgramKernel* makeKernel(const vd_program* program) {
         stderr);
     return nullptr;
   }
-  auto* k = new ProgramKernel;
-  if (!readImage(program->image, program->imageSize, *k, k->info)) {
-    delete k;
-    return nullptr;
-  }
+  auto k = std::make_unique<ProgramKernel>();
+  if (!readImage(program->image, program->imageSize, *k, k->info)) return nullptr;
   k->program = program;
   k->fio.vpiChannels = vams_dig_vpi_channels;
   for (PathRt& p : k->paths) p.srcLast.resize(p.srcExprs.size());
-  return k;
+  return k.release();
 }
 
 }  // namespace vams::dig

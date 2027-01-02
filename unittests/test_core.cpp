@@ -1073,6 +1073,20 @@ TEST(a_core_device_knows_the_analysis) {
   CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), 1e-9);
   paced.fields["$analysis"] = VAMS_ANALYSIS_AC;
   CHECK_EQ(paced.watch(VAMS_CORE_LONGEST, 0.0, {1.0, 0.0}), INFINITY);
+  // A state that only a value to be shown reads.
+  Run counted("counted", R"(module counted(p, n); inout p, n; electrical p, n; (* desc="steps" *) real steps; real q;
+    analog begin
+      if (analysis("tran")) q = q + 1.0;
+      steps = q;
+      I(p, n) <+ V(p, n);
+    end endmodule)");
+  if (!counted.at) return;
+  counted.begin();
+  CHECK_EQ(int(counted.at->state_count), 1);
+  CHECK_EQ(int(counted.at->remembers), 1);
+  for (const uint8_t analysis : {VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_TRAN, VAMS_ANALYSIS_DC})
+    counted.fields["$analysis"] = analysis, counted.accept(0.0, {1.0, 0.0});
+  CHECK_EQ(counted.state[0], 2.0);
   // Values to be shown are those of an operating point, and ask nobody.
   Core shown("shown", R"(module shown(p, n); inout p, n; electrical p, n; (* desc="current" *) real op_i;
     analog begin
@@ -1209,6 +1223,96 @@ TEST(a_core_device_rejects_an_iterate) {
       CHECK_EQ(first, VAMS_CORE_LIMITED);
       CHECK_EQ(rest, 0u);
     }
+  }
+}
+
+// A jump that the model announces: what an event does `jumped` says already, of the rest the compiler says that nobody hears it.
+TEST(a_core_device_names_the_jump_that_nobody_hears_of) {
+  struct Case {
+    const char *name, *body;
+    bool lost;
+  };
+  for (const Case& c : {
+           Case{"jumps", "if (V(a, c) > 1.0) $discontinuity(0);", true},
+           {"bends", "if (V(a, c) > 1.0) $discontinuity(1);", true},
+           {"says_no_degree", "if (V(a, c) > 1.0) $discontinuity;", true},
+           {"jumps_behind_an_event", "@(cross(V(a, c) - 1.0, +1)) q = 1.0; if (q > 0.5) $discontinuity(0);", true},
+           {"jumps_at_an_event", "@(cross(V(a, c) - 1.0, +1)) begin q = 1.0; $discontinuity(0); end", false},
+           {"jumps_at_one_of_two", "@(cross(V(a, c) - 1.0, +1) or timer(1u)) if (q < 0.5) $discontinuity(1);", false},
+           {"takes_back", "if (V(a, c) > 1.0) $discontinuity(-1);", false},
+           {"never", "if (0) $discontinuity(0);", false},
+       }) {
+    Run d(c.name, std::string("module ") + c.name + "(a, c); inout a, c; electrical a, c; real q; analog begin " +
+                      c.body + " I(a, c) <+ V(a, c); end endmodule");
+    if (!d.at) return;
+    if (d.messages.contains("VA0913") != c.lost) ut::fail(__FILE__, __LINE__, std::string(c.name) + ": " + d.messages);
+    if (!std::string_view(c.name).starts_with("jumps_at")) continue;
+    d.begin();
+    d.accept(0.0, {0.0, 0.0});
+    d.fields["$static"] = 0.0;
+    CHECK(!d.accept(0.5e-6, {0.5, 0.0}));
+    CHECK(d.accept(0.9e-6, {1.0, 0.0}));
+  }
+}
+
+// `remembers` beside what the state really does: on every card of two switches the same point with other numbers in the state, NaN among
+// them. What the compiler does not see may make the number too high, never too low.
+TEST(a_core_device_says_who_reads_its_state) {
+  struct Case {
+    const char* name;
+    std::string body;
+    int says, is;
+    const char* more = "";
+  };
+  const std::string open = "m = mode; ", clip = open + "if (m != 0 && m != 1 && m != 2) m = 0; ",
+                    set = "if (m == 1) x = V(a, c); else if (m == 2) x = 2.0 * V(a, c); ",
+                    read = "if (m != 0) I(a, c) <+ 1e-3 * x; ", charge = "if (m != 0) I(a, c) <+ ddt(1e-12 * x); ";
+  for (const Case& c : {
+           Case{"clipped", clip + set + read, 1, 1},  // as BSIM4 has it with igcmod
+           {"reads_by_the_card", clip + "if (m == 2) x = V(a, c); if (mode == 2) I(a, c) <+ ddt(1e-12 * x);", 1,
+            1},  // ... rgatemod
+           {"not_clipped", open + set + read, 3, 3},
+           {"clipped_above_alone", open + "if (m > 2) m = 0; " + set + read, 3, 3},
+           {"read_before", clip + read + set, 3, 3},
+           {"in_a_charge", open + set + charge, 2, 2},
+           {"chooses",
+            open + set + "slope = ddt(1e-12 * V(a, c)); if (m != 0) begin if (x > 0.5) I(a, c) <+ slope; end", 3, 3},
+           {"between_two_numbers", "if (mode < 2) x = V(a, c); if (!(mode > 1)) I(a, c) <+ 1e-3 * x;", 1, 1},
+           {"past_a_number", "if (mode < 2) x = V(a, c); if (!(mode > 2)) I(a, c) <+ 1e-3 * x;", 3, 3},
+           {"by_their_sum", "if (mode + other == 3) x = V(a, c); if (other == 3 - mode) I(a, c) <+ 1e-3 * x;", 3, 1},
+           {"only_printed", "if (mode == 1) x = V(a, c); $strobe(\"%g\", x);", 1, 1},
+           {"stops", "if (x > 0.5) $fatal(0);", 3, 3},
+           {"rounds", "i = 0; while (i < x) i = i - 1;", 3, 3},
+           {"no_number", "if (odd < 1) x = V(a, c); if (odd >= 1) x = V(a, c); I(a, c) <+ 1e-3 * x;", 3, 3,
+            "parameter integer odd = other % mode;"},
+       }) {
+    Core d(c.name,
+           std::string("module ") + c.name +
+               "(a, c); inout a, c; electrical a, c; parameter integer mode = 0; parameter integer other = 3; " +
+               c.more + " integer m, i; real x, slope; analog begin I(a, c) <+ 1e-6 * V(a, c); " + c.body +
+               " x = 5.0 * V(a, c); end endmodule");
+    if (!d.at) return;
+    CHECK(d.at->state_count > 0);
+    int is = 1;
+    for (int mode = -2; mode <= 5; ++mode)
+      for (int other = -2; other <= 5; ++other) {
+        d.entry<vams_core_initialize>("initialize")(d.card.data());
+        d.set("mode", mode), d.set("other", other);
+        d.finish();
+        std::vector<double> first;
+        for (const double content : {0.0, double(NAN), 0.7, -2.0}) {
+          std::vector<double> in(d.at->unknown_count, 0.1);
+          in[0] = 0.3, in.push_back(1.0);
+          in.resize(in.size() + d.at->state_count, content);
+          const std::vector<double> out = d.one("linearize", in, d.at->linearize_count);
+          if (first.empty()) first = out;
+          for (uint32_t k = 0; k < out.size(); ++k)
+            if (std::bit_cast<uint64_t>(out[k]) != std::bit_cast<uint64_t>(first[k]))
+              is = std::max(is, d.at->outputs[k].plane <= VAMS_CORE_G ? 3 : 2);
+        }
+      }
+    if (int(d.at->remembers) != c.says || is != c.is)
+      ut::fail(__FILE__, __LINE__, std::format("{}: says {}, is {}", c.name, int(d.at->remembers), is));
   }
 }
 

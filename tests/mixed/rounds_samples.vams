@@ -1,0 +1,18 @@
+//@ args: --run
+// last_crossing of a jump that a digital value makes is the time of the jump, and a zi filter that samples at the jump has the new value.
+// rounds: 30e-9 5e-10
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_samples;
+  electrical a, b; reg s = 0; real at, z;
+  analog begin
+    V(a) <+ s ? 1.0 : -1.0;
+    at = last_crossing(V(a), 1);
+    z = zi_nd(s ? 2.0 : 1.0, '{1.0}, '{1.0}, 5n, 0, 0); V(b) <+ z;
+  end
+  initial #10 s = 1;
+  always #3 $display("%0t %.4g %.4f", $time, at, V(b));
+endmodule
+//! print none
+//! time 0, 10p, 30n
+//! solve

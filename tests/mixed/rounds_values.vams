@@ -1,0 +1,13 @@
+//@ args: --run
+// What a digital value is in an analog block: bits with x, parts of a vector of 40, a real, an integer, an element of an array by a digital index.
+// rounds: 5e-9 1e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_values;
+  electrical a; reg d; reg [39:0] wide = 40'h12_3456_789a; real r = 1.5; integer i = -3; reg [7:0] m [0:3]; integer k = 2;
+  initial begin for (k = 0; k < 4; k = k + 1) m[k] = k * 9; k = 2; #1 d = 1; wide = ~wide; r = 2.5; i = 7; m[2] = 99; k = 3; #1 $display("%.4f", V(a)); #1 k = 1; #1 $display("%.4f", V(a)); end
+  analog V(a) <+ (d === 1'bx ? 100.0 : d ? 200.0 : 300.0) + wide[39:36] + 0.5 * wide[7:0] + r + i + m[k] * 1000.0;
+endmodule
+//! print none
+//! time 0, 10p, 5n
+//! solve

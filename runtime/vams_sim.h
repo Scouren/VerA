@@ -124,6 +124,8 @@ enum {
   /* ... in the accepted state: it came to be in an earlier solution of this time, and stays (vams_op_keep_event) */
   VAMS_OP_HAPPENED = 32,
   VAMS_OP_CROSSING = 64, /* the site waits for a value to come somewhere: cross(), above(), absdelta() */
+  /* cross(), above(), in the accepted state: `b` is the value of the first solution of this time, which a digital value has changed since */
+  VAMS_OP_LEFT = 128,
   /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*, last_crossing), not of events */
   VAMS_OP_DYNAMIC = 4
 };
@@ -133,6 +135,15 @@ void vams_op_state_free(vams_op_state* state);
  * time stays happened. An event of the solution `next` is one in every further evaluation until the point is accepted. */
 static inline void vams_op_keep_event(vams_op_state* accepted, const vams_op_state* next) {
   if (next->flags & VAMS_OP_EVENT) accepted->flags |= VAMS_OP_HAPPENED;
+  if ((next->flags & VAMS_OP_CROSSING) && !next->hist_len &&
+      !(accepted->flags & VAMS_OP_LEFT)) { /* (absdelta() has a history) */
+    accepted->b = next->a;
+    accepted->flags |= VAMS_OP_LEFT;
+  }
+}
+/* The point is given up. */
+static inline void vams_op_forget_event(vams_op_state* accepted) {
+  accepted->flags &= (uint8_t)~(VAMS_OP_HAPPENED | VAMS_OP_LEFT);
 }
 
 /* Every operator has this shape.

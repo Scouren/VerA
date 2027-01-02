@@ -190,8 +190,8 @@ if(CMAKE_OBJCOPY AND IS_ABSOLUTE "${VAMS_STATIC_CXX}" AND VAMS_GNU_LD_HELP MATCH
   add_executable(no_unique tools/gen/no_unique.cpp)
   add_custom_command(OUTPUT ${CMAKE_BINARY_DIR}/libvamscore.a
     COMMAND ${CMAKE_COMMAND} -DCXX=${CMAKE_CXX_COMPILER} -DLD=${VAMS_GNU_LD} -DNM=${CMAKE_NM} -DOBJCOPY=${CMAKE_OBJCOPY} -DAR=${CMAKE_AR}
-            -DNO_UNIQUE=$<TARGET_FILE:no_unique> -DLIBS=$<TARGET_FILE:vamsdig>,$<TARGET_FILE:vamssim> -DOUT=${CMAKE_BINARY_DIR}/libvamscore.a -P ${CMAKE_SOURCE_DIR}/tools/core_library.cmake
-    DEPENDS vamsdig vamssim no_unique ${CMAKE_SOURCE_DIR}/tools/core_library.cmake VERBATIM COMMENT "Joining libvamscore.a")
+            -DNO_UNIQUE=$<TARGET_FILE:no_unique> -DLIBS=$<TARGET_FILE:vamsdig>,$<TARGET_FILE:vamssim>,$<TARGET_OBJECTS:vamsunload> -DOUT=${CMAKE_BINARY_DIR}/libvamscore.a -P ${CMAKE_SOURCE_DIR}/tools/core_library.cmake
+    DEPENDS vamsdig vamssim no_unique $<TARGET_OBJECTS:vamsunload> ${CMAKE_SOURCE_DIR}/tools/core_library.cmake VERBATIM COMMENT "Joining libvamscore.a")
   add_custom_target(vamscore ALL DEPENDS ${CMAKE_BINARY_DIR}/libvamscore.a)
   set(VAMS_CORE_LIBRARY ${CMAKE_BINARY_DIR}/libvamscore.a)
 else()
@@ -344,9 +344,10 @@ target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
 set_property(SOURCE src/backend/link.cpp APPEND PROPERTY COMPILE_DEFINITIONS VAMS_RUNTIME_DIR="${VAMS_RUNTIME_DIR}")
 add_dependencies(vams vamsrt)
 # What lld needs to link programs and libraries without a C compiler, beside GCC's libraries (tools/release/stage.sh).
-add_library(vamsstart STATIC runtime/vams_start.c)
-set_target_properties(vamsstart PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
-target_compile_options(vamsstart PRIVATE -Wno-pedantic)   # a function pointer as void (*)(void*)
+add_library(vamsunload OBJECT runtime/vams_unload.c)   # (in libvamscore.a too)
+add_library(vamsstart STATIC runtime/vams_start.c $<TARGET_OBJECTS:vamsunload>)
+set_target_properties(vamsunload vamsstart PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
+target_compile_options(vamsunload PRIVATE -Wno-pedantic)   # a function pointer as void (*)(void*)
 add_dependencies(vams vamsstart)
 # The testbench of an executable built from a source with `//!` lines (C++: the reference
 # runner of vamssim over the compiled model).

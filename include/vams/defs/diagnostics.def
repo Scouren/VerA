@@ -149,6 +149,9 @@ DIAG(CoreRefused,               "VA0908", Error,   "emit",  "", "module `{0}` ca
 DIAG(CoreUnlimited, "VA0909", Warning, "emit", "limit", "this `$limit` limits nothing in the device: {0}")
 DIAG(NoiseTableLost, "VA0911", Warning, "emit", "noise-table", "the device has no noise of this `{0}`: {1}")
 DIAG(CoreFixed, "VA0912", Warning, "emit", "core-fixed", "the device answers `{0}` by itself: {1}")
+DIAG(CoreDiscontinuity, "VA0913", Warning, "emit", "discontinuity",
+     "the simulator does not get to know of this `$discontinuity`: a device of --emit=core announces what an event "
+     "does, and nothing else")
 
 DIAG(DriverCannotOpen,          "VA1001", Error,   "driver","", "cannot open `{0}`: {1}")
 

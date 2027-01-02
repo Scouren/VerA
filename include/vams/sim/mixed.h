@@ -117,6 +117,14 @@ struct MixedLinks {
   std::vector<uint32_t> latched;  // cells the statements of explicit D2A events assign
 };
 
+// What an input is now.
+inline double valueOf(DigitalHalf& d, const MixedLinks::Link& l) {
+  if (l.plane == MixedLinks::kLeftBound || l.plane == MixedLinks::kRightBound) return static_cast<double>(l.first);
+  if (l.select) return d.readSelect(l.sig, l.first, l.last, l.plane, l.elem);
+  if (l.plane == 3) return d.readElement(l.sig, l.elem);  // an element of an array (src/mixed/run.cpp)
+  return l.plane ? d.readPlane(l.sig, l.plane, l.elem) : d.read(l.sig);
+}
+
 // The analog device's memory cells (the AMIR interpreter: AmirMachine::acceptedMemory).
 class AnalogCells {
  public:

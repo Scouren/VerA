@@ -70,12 +70,7 @@ struct Mixed : RunnerCore {
   }
 
   // ---- the coupling ---------------------------------------------------------------------------
-  double inputValue(const MixedLinks::Link& l) {
-    if (l.plane == MixedLinks::kLeftBound || l.plane == MixedLinks::kRightBound) return static_cast<double>(l.first);
-    if (l.select) return dig->readSelect(l.sig, l.first, l.last, l.plane, l.elem);
-    if (l.plane == 3) return dig->readElement(l.sig, l.elem);  // an element of an array (src/mixed/run.cpp)
-    return l.plane ? dig->readPlane(l.sig, l.plane, l.elem) : dig->read(l.sig);
-  }
+  double inputValue(const MixedLinks::Link& l) { return valueOf(*dig, l); }
   double outputValue(const MixedLinks::Link& l, std::span<const double> mem, bool accepted) {
     return l.text ? dig->textNumber(cells.text(l, accepted)) : mem[l.cell];
   }
@@ -402,16 +397,12 @@ struct Mixed : RunnerCore {
     if (controlled()) return acceptControlled(t);
     const double base = prev ? *prev : t;
     if (!attempt(t)) return false;
-    for (int cut = 0; cut < 16 && accInfo.dt > 0; ++cut) {
-      double at = result.retryAt;
-      if (!std::isfinite(at)) break;
-      if (!(at > base && at < *acc)) {
-        out += "error: an event of module `" + module + "` was located at " + sci(at) + ", not inside (" + sci(base) +
-               ", " + sci(*acc) + ")\n";
-        status = kRunFailed;
-        return false;
-      }
-      if (!attempt(at)) return false;
+    StepCut shorter;
+    for (int cut = 0; cut < StepCut::kMost && accInfo.dt > 0; ++cut) {
+      if (!std::isfinite(result.retryAt)) break;
+      const double end = shorter.at(base, *acc, result.retryAt);
+      if (end == *acc) break;
+      if (!attempt(end)) return false;
     }
     publishProbes(*acc);
     return true;
@@ -428,6 +419,7 @@ struct Mixed : RunnerCore {
       clearFlags();
       if (!startAfresh(to, trial)) return false;
     }
+    StepCut shorter;
     for (int cuts = 0;;) {
       const double end = std::isfinite(event) ? event : control.propose(lastTime, nextStop(t), nextBound);
       tooLong = false;
@@ -435,14 +427,14 @@ struct Mixed : RunnerCore {
         if (!tooLong) return false;
         continue;
       }
-      // (A point that cannot be told from the last one any more is where the event is.)
-      if (const double at = result.retryAt; at > lastTime && at < *acc && ++cuts <= 16) {
-        event = at;
-        continue;
-      }
+      if (std::isfinite(result.retryAt) && ++cuts <= StepCut::kMost)
+        if (const double at = shorter.at(lastTime, *acc, result.retryAt); at != *acc) {
+          event = at;
+          continue;
+        }
       if (control.judge()) break;
       dropPoint();
-      cuts = 0;
+      cuts = 0, shorter = {};
     }
     publishProbes(*acc);
     return true;

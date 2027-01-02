@@ -225,6 +225,11 @@ void emitCore(Compilation& c, std::span<const ModelInput> models, const CodegenO
   }
   const auto text = compileCore(device, c.strings, options, c.target, name);
   if (!text) return refuse({}, text.error());
+  if (options.coreDigital) {
+    if (!device.analog->core.mixed) return refuse({}, "it has no digital half");
+    coreDigitalHalf(c, &models[0], name, text->across, c.output);
+    return;
+  }
   c.output += text->ir;
   for (const GpuGap& g : text->unlimited)
     c.diags.report(DiagId::CoreUnlimited, g.origin ? tokenSpan(c.ast, NodeId(g.origin)) : DiagSpan{}).arg(g.what);

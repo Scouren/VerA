@@ -1,0 +1,23 @@
+//@ args: --run
+// Events of region 1b (LRM 8.5.3.6): `@(d)` happens in three cycles of the time step at 10 ns, by the write, the #0 write and the `<=`, and its
+// statement runs three times, with 2, 3 and 4. What it assigned for the earlier ones is kept. Outside of it the block reads the settled values.
+// rounds: 15e-9 1e-9
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module rounds_keep;
+  electrical a; integer d; reg clk; integer da, db;
+  integer k, seen, s;
+  initial begin clk = 0; da = 0; db = 0; d = 1; #4 clk = 1; #6 d = 2; d <= 4; #0 d = 3; end
+  always @(posedge clk) begin da = 3; db = 4; da <= 9; end
+  analog begin
+    @(initial_step) begin k = 0; seen = 0; s = 0; end
+    @(posedge clk) s = da + db;
+    @(d) if ($abstime > 5n) begin k = k + 1; seen = 10 * seen + d; end
+    V(a) <+ d;
+  end
+  always @(d or posedge clk) $strobe("%0t da %0d s %0d k %0d seen %0d V %g", $time, da, s, k, seen, V(a));
+  initial #12 $display("%0t s %0d k %0d seen %0d", $time, s, k, seen);
+endmodule
+//! print none
+//! time 0, 10p, 15n
+//! solve

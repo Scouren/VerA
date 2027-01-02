@@ -272,6 +272,16 @@ struct Compilation;
 bool addMixedDigital(Compilation& c, const Options& options, const std::string& top, TestbenchEmbed::Mixed& mixed,
                      std::vector<std::string>& objects, std::string& err);
 int buildMixedDigitalOnly(Compilation& c, const Options& options, const std::string& prefix, std::string& err);
+// Of a mixed design: where its device has what the digital half knows, by the numbers that the simulator counts.
+struct CoreAcross {
+  std::vector<uint32_t> stateOf, fieldOf;  // per cell of the module's memory; kNone32: none
+  std::vector<uint32_t> kept, carried;     // states (vams_core_digital)
+  uint32_t noValue = kNone32;
+};
+// The digital file of --emit=core of a split design: of the one that `device` has `across` of, or (null) of one without analog
+// modules, whose top has the pins. False: c.diags says why there is none.
+bool coreDigitalHalf(Compilation& c, const ModelInput* device, const std::string& name, const CoreAcross& across,
+                     std::string& ir);
 // The digital models (vams_digital) of a library from a split design; `names`: its models so far.
 bool addDigitalModels(Compilation& c, const Options& options, std::vector<std::string>& names,
                       std::vector<std::string>& objects, std::string& err);
@@ -325,6 +335,7 @@ std::string gpuGapText(std::span<const GpuGap> gaps);
 struct CoreText {
   std::string ir;
   std::vector<GpuGap> unlimited;  // the calls of $limit that limit nothing, and why
+  CoreAcross across = {};
 };
 // The module with its first point in instructions (coreOperators): an `@(initial_step)` that sets variables from the card for good runs at
 // every evaluation, another one while no point was accepted. Null: it has none of them.

@@ -1127,9 +1127,9 @@ LLVMValueRef Flow::windowFunction(LLVMValueRef wake, LLVMValueRef tick, LLVMValu
 // The start of a view: it goes on only if something that it reads is not what it was the last time. The state has a copy.
 void Flow::unlessMoved(LLVMBasicBlockRef go) {
   constexpr uint32_t kChunk = 32;
-  std::vector<std::pair<uint32_t, uint32_t>> bytes;  // of the state: (first, end)
+  std::vector<std::array<uint32_t, 3>> bytes;  // of the state: (which distance, first, end)
   auto add = [&](uint32_t at, uint32_t size) {
-    bytes.emplace_back(at, at + size);
+    bytes.push_back({shared ? std::prev(shared->spans.upper_bound(at))->second.by : 0, at, at + size});
   };
   for (uint32_t r : reads.regs) add(regs[r].at, cellBytes(regs[r].w)), add(regs[r].plane, cellBytes(regs[r].w));
   for (uint32_t u : reads.wires) {
@@ -1140,22 +1140,19 @@ void Flow::unlessMoved(LLVMBasicBlockRef go) {
   std::ranges::sort(bytes);
   std::vector<std::pair<LLVMValueRef, uint32_t>> pieces;  // where, how many bytes
   for (size_t i = 0; i < bytes.size();) {
-    uint32_t from = bytes[i].first, end1 = bytes[i].second;
-    for (++i; i < bytes.size() && bytes[i].first <= end1; ++i) end1 = std::max(end1, bytes[i].second);
+    auto [by, from, end1] = bytes[i];
+    for (++i; i < bytes.size() && bytes[i][0] == by && bytes[i][1] <= end1; ++i) end1 = std::max(end1, bytes[i][2]);
     for (uint32_t size = kChunk; from < end1; from += size) {
       while (size > end1 - from) size /= 2;
       pieces.emplace_back(bytePtr(st, from), size);
     }
   }
   for (uint32_t u : reads.inputs)
-    for (uint64_t at : {uint64_t(u), ~uint64_t(u)}) {
-      LLVMValueRef i = x.ci64(at);
-      pieces.emplace_back(LLVMBuildInBoundsGEP2(B(), x.i64, uni, &i, 1, ""), 8);
-    }
+    for (bool plane : {false, true}) pieces.emplace_back(inputPtr(u, plane), 8);
   if (!reads.mems.empty() || 4 * pieces.size() > instructionCount(fn)) return void(LLVMBuildBr(B(), go));
   uint32_t room = 8;
   for (auto& [p, size] : pieces) room += size;
-  const uint32_t valid = more(room, 8);
+  const uint32_t valid = moreOfEach(room, 8);
   LLVMValueRef same = cmp(LLVMIntNE, load(x.i64, bytePtr(st, valid)), x.ci64(0));
   uint32_t at = valid + 8;
   std::vector<std::pair<LLVMValueRef, uint32_t>> copies;
@@ -1192,7 +1189,10 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
       if (c.drives(u, obj, elem, 0, f->width)) needHere(u);
   }
   settleNeeds();
-  begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
+  if (shared)
+    begin(std::format("{}_view_{}_all", name, part), x.i64, {x.ptr});
+  else
+    begin(std::format("{}_view_{}", name, part), x.i64, {x.i64, x.i64, x.i32});
   const LLVMBasicBlockRef start = LLVMGetInsertBlock(B()), go = block("go");
   to(go);
   // While no register has an unknown bit: without their planes, unless one comes from elsewhere.
@@ -1240,6 +1240,10 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
     LLVMBuildBr(B(), go);
   std::swap(kept1, wires);
   inView = false;
+  return endView();
+}
+
+LLVMValueRef Flow::endView() {
   LLVMValueRef f = end();
   x.attr(f, LLVMAttributeFunctionIndex, "optsize");
   out.made.push_back(f);

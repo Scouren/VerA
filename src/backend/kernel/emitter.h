@@ -108,6 +108,9 @@ class KernelEmitter {
   bool usesCtx() const { return usesCtx_; }
   std::string error;  // a shape of AMIR this emitter does not expect (a compiler bug upstream)
 
+  // Per instruction of `of`, an integer that may be NaN or beyond 32 bits; `setUp`: its set-up code.
+  static std::vector<uint8_t> wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp);
+
  private:
   // Locals of the evaluation, all in the entry block: LLVM keeps them in registers.
   struct Sum {
@@ -428,7 +431,6 @@ class KernelEmitter {
   LLVMValueRef int32(LLVMValueRef v);
   LLVMValueRef ofInt32(LLVMValueRef v) { return LLVMBuildSIToFP(b, v, x.f64, ""); }
   std::unordered_map<uint32_t, LLVMValueRef> wholePhi_;  // the phis of such values
-  static std::vector<uint8_t> wildIntegers(const AmirModule& of, const std::vector<AmirModule>& setUp);
   void readIntegers();
   void findElementRuns();
   // Whether instruction i is read with one load.

@@ -1,6 +1,7 @@
 //@ args: --run
 // Step control in a mixed run: a first-order sigma-delta modulator, 1,000 clocks of 100 ns. The density of ones is the
 // input, 0.3, to one clock; the integrator (1 pF, 10 uA, a leak of 1 nS) stays in its range.
+// rounds: 100e-6 2e-8
 //! solve
 //! print none
 //! tolerance

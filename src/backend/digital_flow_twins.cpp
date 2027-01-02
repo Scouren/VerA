@@ -125,32 +125,59 @@ void Flow::findTwins() {
       s.u32(0xFFFF0022u), s.u32(s.unitN.at(u));
       for (const Driver& r : given(u)) s.ref(k.rep(r.obj), r.elem), s.u32(static_cast<uint32_t>(r.lo)), s.u32(r.width);
     }
-    for (size_t n = 0; n < s.consts.size(); ++n)
-      if (!s.plain[n]) s.u32(static_cast<uint32_t>(n)), s.u64(s.consts[n]);
-    std::string key = std::move(s.key);
-    alike[std::move(key)].emplace_back(i, std::move(s));
+    alike[keyOf(s)].emplace_back(i, std::move(s));
   }
   for (auto& [key, all] : alike) {
     if (all.size() < 2) continue;
-    Twins t;
-    for (auto& [i, s] : all) {
-      twinOf[i] = {static_cast<uint32_t>(twins.size()), static_cast<uint32_t>(t.members.size())};
-      t.members.push_back(i);
-      std::vector<uint32_t> refs;
-      for (const Ref& r : s.refs) {
-        const auto at = c.refN.find(r);
-        refs.push_back(at == c.refN.end() ? kNone32 : at->second);
-      }
-      t.refs.push_back(std::move(refs)), t.units.push_back(s.units), t.consts.push_back(s.consts);
-    }
-    for (uint32_t n = 0; n < t.refs[0].size(); ++n)
-      if (t.refs[0][n] != kNone32) t.refN[t.refs[0][n]] = n;
-    for (uint32_t n = 0; n < t.units[0].size(); ++n) t.unitN[t.units[0][n]] = n;
-    for (auto& [id, n] : all[0].second.constN)
-      if (std::ranges::any_of(t.consts, [&, n = n](const auto& of) { return of[n] != t.consts[0][n]; }))
-        t.constN[id] = n;
-    twins.push_back(std::move(t));
+    for (uint32_t m = 0; m < all.size(); ++m) twinOf[all[m].first] = {static_cast<uint32_t>(twins.size()), m};
+    twins.push_back(twinsOf(all));
   }
+}
+
+// Views whose nets hang on the same logic, each on its own places. (Not where a unit may keep its value: that one has places of its own.)
+void Flow::findEqualViews() {
+  equalViews.clear();
+  if (!mayShare) return;
+  const std::vector<uint8_t> closed(k.plan.units.size(), 0);
+  std::map<std::string, std::vector<std::pair<uint32_t, Shape>>> alike;
+  for (uint32_t v = 0; v < views.size(); ++v) {
+    Shape s(d, &closed);
+    s.u32(rests[v]);
+    for (uint32_t j : views[v]) {
+      const Ref& r = c.refs[c.outs[j]];
+      s.net(r.obj, r.elem, 0, k.objects[r.obj].width);
+    }
+    if (std::ranges::any_of(s.units, [&](uint32_t u) { return d.holds(u) || d.sticks(u) || d.listed(u); })) continue;
+    alike[keyOf(s)].emplace_back(v, std::move(s));
+  }
+  for (auto& [key, all] : alike)
+    if (all.size() > 1) equalViews.push_back(twinsOf(all));
+}
+
+// The text of `s`, with the constants that are more than values.
+std::string Flow::keyOf(Shape& s) {
+  for (size_t n = 0; n < s.consts.size(); ++n)
+    if (!s.plain[n]) s.u32(static_cast<uint32_t>(n)), s.u64(s.consts[n]);
+  return std::move(s.key);
+}
+
+Flow::Twins Flow::twinsOf(const std::vector<std::pair<uint32_t, Shape>>& all) const {
+  Twins t;
+  for (auto& [i, s] : all) {
+    t.members.push_back(i);
+    std::vector<uint32_t> refs;
+    for (const Ref& r : s.refs) {
+      const auto at = c.refN.find(r);
+      refs.push_back(at == c.refN.end() ? kNone32 : at->second);
+    }
+    t.refs.push_back(std::move(refs)), t.units.push_back(s.units), t.consts.push_back(s.consts);
+  }
+  for (uint32_t n = 0; n < t.refs[0].size(); ++n)
+    if (t.refs[0][n] != kNone32) t.refN[t.refs[0][n]] = n;
+  for (uint32_t n = 0; n < t.units[0].size(); ++n) t.unitN[t.units[0][n]] = n;
+  for (auto& [id, n] : all[0].second.constN)
+    if (std::ranges::any_of(t.consts, [&, n = n](const auto& of) { return of[n] != t.consts[0][n]; })) t.constN[id] = n;
+  return t;
 }
 
 // ---- from the first to the others ----
@@ -212,8 +239,7 @@ void Flow::span(Twins& t, uint32_t from, uint32_t bytes, const std::function<uin
   t.spans[from] = {from + bytes, n};
 }
 
-void Flow::seatTwins(Twins& t) {
-  const Part& p = parts[t.members[0]];
+void Flow::seatRefs(Twins& t) {
   for (uint32_t n = 0; n < t.refs[0].size(); ++n) {
     const uint32_t ref = t.refs[0][n];
     if (ref == kNone32) continue;
@@ -229,6 +255,11 @@ void Flow::seatTwins(Twins& t) {
       span(t, static_cast<uint32_t>(x1.plane), bytes, [&](uint32_t m) { return mems[memOf[t.refs[m][n]]].plane; });
     }
   }
+}
+
+void Flow::seatTwins(Twins& t) {
+  const Part& p = parts[t.members[0]];
+  seatRefs(t);
   for (uint32_t n = 0; n < t.units[0].size(); ++n) {
     const auto at = wires.find(t.units[0][n]);
     if (at == wires.end()) continue;
@@ -268,7 +299,10 @@ void Flow::share(Twins* t, bool isTrial) {
     for (const std::vector<uint32_t>& refs : shared->refs) {
       const Ref& r = c.refs[refs[n]];
       const uint32_t u = uniforms.of(k.objRt[r.obj].slot + r.elem, r.obj, w, body ? body->where : InNet);
-      for (uint32_t i = 0; i < wordsOf(w); ++i) out.reads.insert(u + i), uniforms.hard.insert(u + i);
+      for (uint32_t i = 0; i < wordsOf(w); ++i) {
+        out.reads.insert(u + i);
+        if (!inView) uniforms.hard.insert(u + i);
+      }
       it->second.push_back(u);
     }
   };
@@ -315,6 +349,34 @@ LLVMValueRef Flow::column(const std::vector<uint64_t>& values) {
     to(was);
   }
   return columnHere[n];
+}
+
+// One function for equal views, and for each of them what the run time calls: that function with its row.
+bool Flow::viewFunctions(Twins& t) {
+  seatRefs(t);
+  span(t, 0, kInputsWere, [](uint32_t) { return 0; });
+  const std::vector<uint32_t>& first1 = views[t.members[0]];
+  for (size_t i = 0; i < 2 * first1.size(); ++i) {
+    const Field& f = out.fields[viewFields[t.members[0]] + i];
+    span(t, f.offset, f.bytes, [&](uint32_t m) { return out.fields[viewFields[t.members[m]] + i].offset; });
+  }
+  // Called with a row, each load of which is one instruction more than the view has by itself: not worth it for a small one.
+  constexpr uint64_t kPriceOfEntry = 8;
+  uint64_t price = 0;
+  for (uint32_t u : t.units[0]) price += unitCost(u);
+  if (price < kPriceOfEntry * (t.moves.size() + t.constN.size())) return false;
+  share(&t, false);
+  LLVMValueRef all = viewFunction(t.members[0]);
+  share(nullptr, false);
+  for (uint32_t m = 0; m < t.members.size(); ++m) {
+    std::vector<LLVMValueRef> row(t.columns.size());
+    for (auto& [values, n] : t.columns) row[n] = x.ci64(values[m]);
+    LLVMValueRef mine = x.privateConstant(LLVMConstArray2(x.i64, row.data(), row.size()), (name + "_view_row").c_str());
+    begin(std::format("{}_view_{}", name, t.members[m]), x.i64, {x.i64, x.i64, x.i32});
+    LLVMBuildRet(B(), call(all, {mine}));
+    out.views[t.members[m]] = endView();
+  }
+  return true;
 }
 
 LLVMValueRef Flow::rowTable() {

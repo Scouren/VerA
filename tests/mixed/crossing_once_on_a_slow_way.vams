@@ -1,0 +1,20 @@
+//@ args: --run
+// A crossing after which the value hardly moves on: V(a) rises by 1 V/ns to 0.9633 V, and there the digital half answers with a current of 10 pA
+// in place of 1 mA, by which it rises 1e-8 V each ns. Points come every 0.1 ns (the timer), and none of them crosses the level again.
+// rounds: 5e-9 1e-10
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module crossing_once_on_a_slow_way;
+  electrical a; reg s = 1; integer n = 0, k, points;
+  always @(cross(V(a) - 0.9633, 1, 1e-17, 1e-12)) begin n = n + 1; s = ~s; $display("digital %0d at %.3f", n, $realtime); end
+  initial #4.5 $display("digital %0d analog %0d V %.4f", n, k, V(a));
+  analog begin
+    @(initial_step) k = 0;
+    @(timer(0.05n, 0.1n)) points = points + 1;
+    I(a) <+ 1p * ddt(V(a)) + (analysis("static") ? V(a) : s ? -1m : -10p);
+    @(cross(V(a) - 0.9633, 1, 1e-17, 1e-12)) k = k + 1;
+  end
+endmodule
+//! print none
+//! time 0, 10p, 5n
+//! solve

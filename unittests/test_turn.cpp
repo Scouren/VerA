@@ -1,10 +1,12 @@
 // The digital file of --emit=core (docs/core-mixed.md), in the hands of a C program: tests/host/turn_host.c has the circuits.
 #include "helpers.h"
 
+#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <unistd.h>
 
+#include "../runtime/vams_core.h"
 #include "vams/backend/codegen.h"
 
 using namespace vams;
@@ -29,7 +31,10 @@ TEST(a_c_host_drives_digital_files) {
        "`timescale 1ns/1ps\nmodule count(input clk, input [7:0] d, output reg q, output reg [7:0] sum);\n"
        "  initial begin q = 0; sum = 0; end\n"
        "  always @(posedge clk) begin q <= ~q; sum <= sum + d; $display(\"%m %0t %b %d\", $time, q, sum); end\n"
-       "  always @(negedge q) #3 sum <= sum ^ 8'h55;\nendmodule\n"}};
+       "  always @(negedge q) #3 sum <= sum ^ 8'h55;\nendmodule\n"},
+      {"big",
+       "module big(input clk, output reg q); reg [63:0] m [0:999999];\n"
+       "  initial begin q = 0; m[5] = 1; end always @(posedge clk) q <= ~q ^ m[5][1]; endmodule\n"}};
   const fs::path dir = fs::temp_directory_path() / ("vera_turn_" + std::to_string(getpid()));
   fs::create_directories(dir);
   std::string objects;
@@ -71,27 +76,48 @@ TEST(a_c_host_drives_digital_files) {
   CHECK(text.contains("2000 instances on 8 threads: as one by one"));
 
   // A simulator in C++, with a C++ library of its own in it: the one of libvamscore.a is not to be seen.
-  const std::string user = (dir / "user.cpp").string();
-  std::ofstream(user) << "#include <cstdio>\n#include <memory>\n#include <regex>\n#include <sstream>\n"
-                         "static const auto said = [] {\n"
-                         "  std::ostringstream s; s << *std::make_shared<double>(2.5) << std::regex_match(\"a1\", "
-                         "std::regex(\"[a-z]\\\\d\"));\n"
-                         "  return std::puts(s.str().c_str());\n}();\n";
-  for (const std::string flags : {"", "-static-libstdc++ -static-libgcc "}) {
-    CHECK_EQ(run("cc -std=c11 -O1 -Iruntime -c -o '" + program + ".o' " + host.string() + " && c++ " + flags + "-o '" +
-                     program + "' '" + user + "' '" + program + ".o'" + objects + " '" + library.string() +
-                     "' -lm -lpthread",
-                 linker),
-             0);
-    CHECK_EQ(linker, std::string());
-    CHECK_EQ(run("'" + program + "'", text), 0);
-    CHECK(text.starts_with("2.51\n") && text.contains("2000 instances on 8 threads: as one by one"));
-  }
+  std::vector<std::string> linkers{""};
+  if (std::system("command -v ld.lld > /dev/null") == 0) linkers.push_back("-fuse-ld=lld ");
+  for (const std::string& with : linkers)
+    for (const std::string flags : {"", "-static-libstdc++ -static-libgcc "}) {
+      CHECK_EQ(run("c++ -std=c++17 -O1 -Iruntime " + with + flags + "-o '" + program + "' tests/host/turn_cxx.cpp '" +
+                       (dir / "big.o").string() + "' '" + library.string() + "' -lm",
+                   linker),
+               0);
+      CHECK_EQ(linker, std::string());
+      CHECK_EQ(run("'" + program + "'", text), 0);
+      CHECK_EQ(text, std::string("2.5 1 an exception of the host: and the library's, beside it\n"));
+    }
   CHECK_EQ(run("nm --defined-only -g '" + library.string() +
                    "' | grep -vE '^$|:$| [TR] (vd_|vams_turn|_ZN4vams3dig10ProgramAbi)'",
                text),
            256);  // grep has found none
   CHECK_EQ(text, std::string());
+
+  // A library of it that lld makes alone, as a simulator without a compiler does: when it is closed it is gone, and nothing
+  // of it is left for exit().
+  if (!findLld().empty()) {
+    std::ifstream in(dir / "count.o", std::ios::binary);
+    const std::string object{std::istreambuf_iterator<char>(in), {}}, file = (dir / "count.so").string();
+    std::vector<std::string> flags{"-shared", "--eh-frame-hdr", "-z", "defs", library.string()};
+    for (const char* name : {"exit", "fmod", "__tls_get_addr"}) {  // libc, libm and the loader
+      Dl_info at{};
+      CHECK(dladdr(dlsym(RTLD_DEFAULT, name), &at) != 0);
+      flags.push_back(at.dli_fname);
+    }
+    const auto linked = linkWithLld({&object, 1}, flags);
+    if (!linked) return ut::fail(__FILE__, __LINE__, linked.error());
+    std::ofstream(file, std::ios::binary) << *linked;
+    void* const loaded = dlopen(file.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!loaded) return ut::fail(__FILE__, __LINE__, dlerror());
+    const auto open = reinterpret_cast<vams_core_open*>(dlsym(loaded, "vera_v16_count__open"));
+    const auto close = reinterpret_cast<vams_core_close*>(dlsym(loaded, "vera_v16_count__close"));
+    void* const instance = open ? open(nullptr) : nullptr;
+    CHECK(instance && close);
+    if (instance && close) close(instance);
+    dlclose(loaded);
+    CHECK(!dlopen(file.c_str(), RTLD_NOW | RTLD_NOLOAD));
+  }
   fs::remove_all(dir);
 }
 
@@ -122,8 +148,10 @@ TEST(a_digital_file_refuses_by_name) {
               .contains(said));
   CHECK_EQ(out, std::string());
   CHECK(make("m.v", "module m(input a); endmodule\n", {"--emit=core"}, out).contains("--emit=core --digital"));
-  CHECK(make("m.vams", "module m; wire a; assign a = 1; endmodule\n", {"--emit=core", "--digital"}, out)
-            .contains("error[VA0902]"));
+  CHECK(make("m.va",
+             "`include \"disciplines.vams\"\nmodule m(a); inout a; electrical a; analog I(a) <+ V(a); endmodule\n",
+             {"-I", "stdlib", "--emit=core", "--digital"}, out)
+            .contains("it has no digital half"));
   CHECK(make("m.v", "module m(input a); endmodule\n", {"--emit=core", "--digital", "--values"}, out)
             .contains("make an object each"));
 
@@ -135,5 +163,60 @@ TEST(a_digital_file_refuses_by_name) {
   std::ifstream d(rule);
   const std::string files((std::istreambuf_iterator<char>(d)), std::istreambuf_iterator<char>());
   CHECK(files.contains("m.v") && files.contains("width.vh") && files.starts_with(text + ":"));
+  fs::remove_all(dir);
+}
+
+// What the halves of a mixed design are for a simulator: fields, states, and the lists that say which of them stand where.
+TEST(a_mixed_design_has_a_device_and_a_digital_file) {
+  namespace fs = std::filesystem;
+  const fs::path library = fs::path(VAMS_CONTRACT_HOST).parent_path() / "libvamscore.a",
+                 host = "tests/host/mixed_host.c";
+  const fs::path dir = fs::temp_directory_path() / ("vera_mixed_" + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const auto text = [&](const std::string& source, std::vector<std::string> args, std::string& err) {
+    std::ofstream(dir / "m.vams") << "`timescale 1ns/1ps\n`include \"disciplines.vams\"\n" << source;
+    std::string out;
+    args.insert(args.end(), {"-w", "-I", "stdlib", "--emit=core", "--name=dut", (dir / "m.vams").string()});
+    runCompiler(parseArgs(args).value(), out, err);
+    return out;
+  };
+  std::string err;
+  // An x in a solution is an error of the run, if nobody has looked whether it is one (LRM 7.3.2).
+  const std::string asks =
+      "module m; electrical a; reg [3:0] d; real c; analog begin V(a) <+ d; c = 1; V(a) <+ c * ddt(V(a)); end\n"
+      "  initial #1 d = 4'b01x0; initial #2 d = 4; endmodule\n";
+  const std::string device = text(asks, {}, err), digital = text(asks, {"--digital"}, err),
+                    messages = text(asks, {"--messages"}, err);
+  CHECK_EQ(err, std::string());
+  CHECK(device.contains("@vera_v16_dut__layout = constant %core.layout { i32 16,"));
+  CHECK(digital.contains("@vera_v16_dut__digital = constant"));
+  CHECK(digital.contains("m.d[3:0]"));
+  if (fs::exists(library) && fs::exists(host)) {
+    std::string objects, error;
+    for (const auto& [name, ir] : {std::pair{"a", &device}, {"d", &digital}, {"s", &messages}}) {
+      std::ofstream(dir / (std::string(name) + ".o"), std::ios::binary)
+          << coreObject(*ir, *resolveTarget(CodegenOptions{}), 1, error);
+      objects += " '" + (dir / name).string() + ".o'";
+    }
+    CHECK_EQ(error, std::string());
+    CHECK_EQ(std::system(("cc -std=c11 -O1 -Iruntime -o '" + (dir / "host").string() + "' " + host.string() + objects +
+                          " '" + library.string() + "' -lm")
+                             .c_str()),
+             0);
+    CHECK(std::system(("'" + (dir / "host").string() + "' 3e-9 1e-9 > '" + (dir / "said").string() + "'").c_str()) !=
+          0);
+    std::ifstream said(dir / "said");
+    const std::string line((std::istreambuf_iterator<char>(said)), std::istreambuf_iterator<char>());
+    CHECK_EQ(line, "host: an x or z is used at 0\n");
+  }
+  // Without a digital half a device is what it was, and a design without an analog half has pins.
+  CHECK(text("module m(p); inout p; electrical p; analog I(p) <+ V(p); endmodule\n", {}, err)
+            .contains("@vera_v15_dut__layout"));
+  CHECK(text("module m(input a, output b); assign b = !a; endmodule\n", {"--digital"}, err)
+            .contains("@vera_v16_dut__digital"));
+  CHECK_EQ(err, std::string());
+  text("module m; electrical a; string s; analog begin V(a) <+ s == \"on\"; end initial s = \"on\"; endmodule\n", {},
+       err);
+  CHECK(err.contains("error[VA0908]") && err.contains("a string goes from one half of it to the other"));
   fs::remove_all(dir);
 }

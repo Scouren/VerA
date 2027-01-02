@@ -1,6 +1,7 @@
 //@ args: --run
 // Step control in a mixed run: a relaxation oscillator whose digital half switches the source at two thresholds. The
 // crossings are at 10 ns + tau ln(1/0.3), then every tau ln(7/3), to 1e-3, on a grid of one time constant.
+// rounds: 10e-6 2e-9
 //! solve
 //! print none
 //! tolerance reltol=1e-4

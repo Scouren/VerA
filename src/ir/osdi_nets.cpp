@@ -57,6 +57,7 @@ uint32_t idtNets(AmirModule& m, const std::function<Symbol(std::string_view)>& i
     if (const std::vector<uint32_t> cells = argCellsOf(m, insts[i]); cells.size() > 2 && insts[cells[2]].a != kNone32) {
       offsetOf[i] = static_cast<uint32_t>(m.memory.size());
       m.memory.push_back({.name = intern(name + "$offset"), .first = m.memoryCells()});
+      m.core.carried.push_back(offsetOf[i]);
     }
   }
   const uint32_t added = static_cast<uint32_t>(state.size());

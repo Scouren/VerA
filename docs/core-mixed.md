@@ -3,14 +3,15 @@
 A digital design for a circuit simulator that links its devices from LLVM IR text ([core.md](core.md)): an object of its own, with a record of its pins and three entries. The simulator has the time and the circuit; it calls
 the digital half at its accepted points, and that runs as in `vera --run`.
 
-**There today: Verilog designs.** The digital half of a Verilog-AMS design gets the same file, and [the second part of this page](#the-digital-half-of-a-mixed-design) says what will be in it. Until then both it and its device are refused (`VA0902`).
+A Verilog design is such a file alone. The digital half of a Verilog-AMS design is one too, beside the device that its analog half is: [the second part of this page](#the-digital-half-of-a-mixed-design).
 
     vera --emit=core --digital --name=adder -o adder.ll adder.v
     zig cc -O2 -c adder.ll
     zig cc ... adder.o <prefix>/lib/vera/libvamscore.a
 
-`runtime/vams_core.h` has the interface in C: the record `vams_core_digital`, a call `vams_core_turn`, and the names `vera_v16_<name>__digital`, `__open`, `__turn`, `__close`. Two hosts in C are examples:
-`tests/host/turn_host.c` (four designs behind bridges in small circuits, 2,000 instances on 8 threads) and `tests/host/turn_run.c` (a design without a circuit, which prints what `vera --run` prints).
+`runtime/vams_core.h` has the interface in C: the record `vams_core_digital`, a call `vams_core_turn`, and the names `vera_v16_<name>__digital`, `__open`, `__turn`, `__close`. Three hosts in C are examples:
+`tests/host/turn_host.c` (four designs behind bridges in small circuits, 2,000 instances on 8 threads), `tests/host/turn_run.c` (a design without a circuit, which prints what `vera --run` prints) and
+`tests/host/mixed_host.c` (a small simulator for a mixed design, with the rounds of one time).
 
 ## A Verilog design
 
@@ -39,17 +40,20 @@ It is called at an accepted point, never for a refused step, and never on the la
 
 Refused by name (`VA0902`): `inout` ports, `$fopen` and what reads files but `$readmemh` and `$readmemb`, `$dumpvars` and its kin, `$save`, `$restart`, `$reset`, `$sdf_annotate`.
 
+**Speed.** The processes are compiled, but a digital file has not the kernels for clocked logic that a whole program has, for somebody outside may look at every step. A clock cycle of a RISC-V system of 430 lines costs about
+4 µs, of sixteen small processors together 15 µs (Ryzen 9 3950X).
+
 ## The library
 
 The digital kernel is C++. `libvamscore.a` is one object with the kernel, the C++ library and the unwinder in it (`tools/core_library.cmake`), in which only the names that the text calls can be seen. So every C compiler links
-it, also one whose own C++ library is another one: `zig cc`, `gcc`, `clang`. It needs the C library and its `libm`: glibc 2.35 or later that
+it, also one whose own C++ library is another one: `zig cc`, `gcc`, `clang`. A simulator in C++ keeps its own C++ library beside it (`tests/host/turn_cxx.cpp`), and no exception comes out of `open`. For a program that g++ links with
+`-static`, add `-Wl,--eh-frame-hdr`: GCC leaves it out there, and without it the library's own exception ends the program. A linker alone will do as well, and so a simulator can make
+a shared library of a digital file, open it and close it: `ld.lld -shared --eh-frame-hdr` with the object, `libvamscore.a`, and the `libc.so.6`, `libm.so.6` and loader that the simulator has loaded itself. It needs the C library and its `libm`: glibc 2.35 or later that
 of a release, for a library that VerA is built with elsewhere the one of that system. It does not go with musl: nine names are missing there. The text is for LLVM 15 or later, as every text of `--emit=core` is.
 
 An analog device needs no library, and its text is not touched by any of this.
 
 ## The digital half of a mixed design
-
-**Agreed with the first simulator that is to use it, and not built yet.**
 
     vera --emit=core --name=adc -o adc.ll adc.vams                      the device
     vera --emit=core --digital --name=adc -o adc_digital.ll adc.vams    its digital half
@@ -59,8 +63,8 @@ the record: `in_states[k]` is the state that `in[k]` is after `accept`, `out_fie
 
 * **D2A** (a digital value in an analog block): fields. A real number is one. Bits are two fields, their planes (kind 2: 1 or x; kind 3: x or z), each a signed number of 32 bits; a longer vector is cut into pieces of 31. The
   name has the bits that are in it, as they are declared: `top.u.d[30:0]`, whose last one is bit 0 of the number.
-* **x and z**: an evaluation takes them for 0. That a *solution* uses one is an error (LRM 7.3.2): every `accept` of such a device writes the state `no_value`, 1 or 0. Read it when a time is over: in the first round at time 0
-  everything is still x.
+* **x and z**: that a *solution* uses one is an error (LRM 7.3.2), unless the source asks with `===` or `case`: every `accept` of such a device writes the state `no_value`, 1 or 0. Read it when a time is over: in the first round
+  at time 0 everything is still x. (An evaluation goes on with the plane of the ones.) `VAMS_CORE_NO_STATE`: no solution can.
 * **A digital event in an analog block** (`@(posedge clk) s`): a field that is 1 in every further round of its time, and 0 in the `out` of the last call. The device runs `s` where it is 1.
 * **A2D** (`V(a)` or an analog variable in a digital process): a state. Where the digital half reads a probe at a tick before the point, `turn` takes the straight line from the point of its last call (LRM 7.3.6.3), as `--run` does.
 * **An analog event in a digital process** (`@(cross(...))`): a state that counts. A count that is higher is the event, once, however many rounds repeat it. One that is lower than in the last call is a fault of the caller. It reaches
@@ -72,13 +76,16 @@ The rounds of one time look back at the same step, so `accept` starts from the s
 the time is the one that it samples (`if (...) held = V(a)`, a sample of `zi_*`). Two lists say what goes on from a round all the same:
 
 * **`carried`**, after the first round of a time: copy these states from after it to before it. They are the states that hold what a **waveform was** at the last point. That waveform has gone as far as this time with the old fields, and goes on from there over a step that
-  vanishes: of `c * ddt(v)` both numbers, the charge and the voltage at which it was last worked out; `slew`, `transition`, `idt` (its `$offset` with a reset), `last_crossing`. Laplace filters are nets and have none.
+  vanishes: of `c * ddt(v)` both numbers, the charge and the voltage at which it was last worked out; `slew`, `transition`, `idt` (its `$offset` with a reset), `last_crossing`; the time of that solution, from which they go on (the time of the last point
+  itself is not in the list: an event of this time has to happen in every round); and for a `cross` or `above` where that solution has its value, for a digital value that makes it jump over the level from there makes an event. Laplace filters are nets
+  and have none.
   Without the list a charge `q = q_before + c (v - v_before)` is wrong if `c` changes: at a constant current into `c * ddt(v)`, where a digital value doubles `c`, v falls back from 10.0 V to 9.5 V. `--run`, which solves once just before the jump, has 10.0 V.
 * **`kept`**, with KEEP beside CHANGED: two digital events of one time step want the same analog statement (region 1b). Copy these states from after this round to before it. They are variables that the statement assigns, never one that holds a charge: the compiler
   checks that no state is in both lists.
 
 **What has happened at a time stays happened.** A D2A of round 2 may take away what made an event in round 1, or throw another voltage over another level and take it back in round 3. So after every round, each level of `watch` that is at 0 or above counts as landed for the
-rounds that follow: leave its bit in `$landed` set until the time is over. `accept` goes by the bit alone then, each event is there once in the end, in both halves, and a count never falls within one time. `--run` does the same.
+rounds that follow: leave its bit in `$landed` set until the time is over. `accept` goes by the bit alone then, each event is there once in the end, in both halves, and a count never falls within one time. `--run` does the same. Put a point at the
+level or a little behind it, not before it: a value that hardly moves on from there is before it at the next point, too, and would come to the level once more.
 
 The charges of the rows are the simulator's. The first solution of a time, with the old fields, is accepted for them; each further round goes on from there over a vanishing step.
 
@@ -96,4 +103,10 @@ The charges of the rows are the simulator's. The first solution of a time, with 
 
 An A/D/A loop is rounds at one time. If a D2A change would fall on a step that is refused, nothing has happened yet: `next` is still the same.
 
-Refused by name at first: strings across the halves, and more fields than a layout can count (255). A parameter that the digital half reads is fixed by the compiler (`--param`); `set` answers another value with `VAMS_CORE_STRUCTURE`.
+Refused by name: a string that goes from one half to the other, more fields than a layout can count (255), a kernel (`--shape`) of such a device. A parameter that the digital half reads is fixed by the compiler (`--param`); `set` answers another value with `VAMS_CORE_STRUCTURE`.
+
+### Held to
+
+`vera-test --exe-vs-run`, route `rounds:`: the device, the digital file and the messages of the designs in `tests/mixed` that have a line `// rounds:`, in the small simulator of `tests/host/mixed_host.c`, print what `vera --run` prints.
+`tools/mixed_fuzz.py` writes random designs for the same comparison: ramps into capacitances that change, `slew`, `transition`, levels that digital blocks answer, digital events, timers. Of the seeds 1 to 2000 one differs, in which a crossing lies
+10 fs to either side of a tick.

@@ -207,6 +207,8 @@ int compileAnalog(const Options& options, ThreadPool* pool, std::string& out, st
   std::string diagnostics;          // what a testbench program says again: not --time or --stats (reproducible builds)
   for (const auto& unit : units) {  // in the order of the inputs
     Compilation& c = *unit;
+    if (options.emit == EmitKind::Core && options.codegen.coreDigital && mixedDigitalOnly(c) && !c.diags.hasErrors())
+      coreDigitalHalf(c, nullptr, options.coreName, {}, c.output);
     const size_t before = err.size();
     renderCompilationDiagnostics(c, renderOptions(options, stderrIsTerminal), true, err);
     diagnostics.append(err, before, std::string::npos);
@@ -250,14 +252,9 @@ int compileInputs(const Options& options, ThreadPool* pool, std::string& out, st
       return 1;
     case EmitKind::Rtlil: return emitRtlil(options, out, err, stderrIsTerminal);
     case EmitKind::Core:
-      if (verilog == options.codegen.coreDigital)
-        return verilog ? buildDigitalCore(options, out, err, stderrIsTerminal)
-                       : compileAnalog(options, pool, out, err, stderrIsTerminal);
-      err +=
-          verilog
-              ? "error[VA0902]: a Verilog design has no analog device: --emit=core --digital makes its digital file\n"
-              : "error[VA0902]: the digital file of a Verilog-AMS design is not implemented yet (of a Verilog design "
-                "it is)\n";
+      if (!verilog) break;
+      if (options.codegen.coreDigital) return buildDigitalCore(options, out, err, stderrIsTerminal);
+      err += "error[VA0902]: a Verilog design has no analog device: --emit=core --digital makes its digital file\n";
       return 1;
     case EmitKind::None: {
       // Verilog and analog inputs of one check are checked apart; --dump of tokens or trees knows all languages.

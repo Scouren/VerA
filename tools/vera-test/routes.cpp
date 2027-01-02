@@ -86,6 +86,7 @@ struct Source {
   void libraries();
   void coreDevice();
   void digitalFile();
+  void mixedRounds(const std::string& source);
 };
 
 // The compiler's and the program's part of `//@ args:`; false: they ask for an output, not a run.
@@ -231,6 +232,35 @@ void Source::digitalFile() {
   judge("turns:", t, want, "the digital file of --emit=core");
 }
 
+// A mixed design without ports as the device and the digital file of --emit=core, in a small simulator in C (tests/host/mixed_host.c):
+// where the source has a line `// rounds: STOP LONGEST_STEP`.
+void Source::mixedRounds(const std::string& source) {
+  constexpr std::string_view kLine = "// rounds: ";
+  const fs::path library = fs::path(setting.vera).parent_path() / "libvamscore.a";
+  const size_t at = source.find(kLine);
+  if (at == std::string::npos || !fs::exists(library)) return;
+  const std::string how = source.substr(at + kLine.size(), source.find('\n', at) - at - kLine.size());
+  Transcript t;
+  std::string error, objects;
+  for (const char* part : {"", " --digital", " --messages"}) {
+    const fs::path text = dir / "exe" / std::format("part{}.ll", objects.size());
+    if (t.status == 0)
+      t = shell("exe",
+                std::format("{} -w --emit=core --name=dut{} -o {} {}", compiler, part, quote(text.string()), file));
+    if (t.status || !error.empty()) break;
+    writeFile(fs::path(text).replace_extension(".o"),
+              coreObject(readFile(text), *resolveTarget(CodegenOptions{}), 1, error));
+    objects += " " + quote(fs::path(text).replace_extension(".o").string());
+  }
+  if (!error.empty()) t = {1, "", error};
+  if (t.status == 0)
+    t = shell("exe", std::format(
+                         "cc -std=c11 -O1 -I {} -o rounds {}{} {} -lm", quote((setting.root / "runtime").string()),
+                         quote((setting.root / "tests/host/mixed_host.c").string()), objects, quote(library.string())));
+  if (t.status == 0) t = shell("exe", "./rounds " + how);
+  judge("rounds:", t, reference, "the device and the digital file of --emit=core");
+}
+
 void Source::check() {
   const std::string source = readFile(path);
   const bool verilog = path.extension() == ".v";
@@ -247,7 +277,7 @@ void Source::check() {
   judge("", t, reference, "compiled program");
   if (t.status == 0 && verilog) digitalVariants(), digitalFile();
   if (t.status == 0 && !verilog && t.err.find("not supported by the reference runner") == std::string::npos)
-    libraries(), coreDevice();
+    libraries(), coreDevice(), mixedRounds(source);
   fs::remove_all(dir);
 }
 
@@ -318,7 +348,7 @@ int exeVsRunMain(const std::string& self, const Config& cfg) {
     all += s.count;
   }
   std::cout << std::format(
-      "exe, threads, events, lib, osdi, plain, core, turns vs --run: {} same, {} differ, {} known to differ "
+      "exe, threads, events, lib, osdi, plain, core, turns, rounds vs --run: {} same, {} differ, {} known to differ "
       "(tests/exe_vs_run.known), {} only compile\n",
       all.same, all.differ, all.expected, all.skipped);
   return all.differ || all.stale ? 1 : 0;

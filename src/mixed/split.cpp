@@ -181,16 +181,18 @@ bool digitalOnly(Compilation& c) {
   if (!c.mixed || c.mixed->analogModules || c.diags.hasErrors()) return false;
   // An executable runs the digital half alone (src/backend/digital_exe.cpp, backend-digital hook).
   if (c.options.emit != EmitKind::None && c.options.emit != EmitKind::Executable &&
-      c.options.emit != EmitKind::SharedLib && c.options.emit != EmitKind::StaticLib)
+      c.options.emit != EmitKind::SharedLib && c.options.emit != EmitKind::StaticLib && !c.options.codegen.coreDigital)
     c.diags.report(DiagId::Unimplemented)
-        .arg("compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
+        .arg(c.options.emit == EmitKind::Core
+                 ? "a device of a design without analog modules (--digital makes its digital file)"
+                 : "compiled code for a Verilog-AMS design without analog modules (it runs with --run)");
   return true;
 }
 
 bool digitalHalfDropped(const Compilation& c, std::string& why) {
   if (!c.mixed || !c.mixed->digitalBehaviour) return false;
   if (c.options.emit == EmitKind::Executable || c.options.emit == EmitKind::SharedLib ||
-      c.options.emit == EmitKind::StaticLib)
+      c.options.emit == EmitKind::StaticLib || (c.options.emit == EmitKind::Core && !c.options.codegen.testbenchDevice))
     return false;  // compiled by src/backend/digital_exe.cpp (backend-digital, backend-lib hooks)
   why = "the digital half of a mixed-signal design (it runs with --run)";
   return true;

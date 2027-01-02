@@ -59,6 +59,9 @@ bool ownDigitalModel(const Compilation& c, const std::string& name);
 bool connectModule(const Compilation& c,
                    const std::string& name);  // placed by insertion, never run on its own (LRM 7.6)
 
+// The analog half as a device of --emit=core (docs/core-mixed.md), before the passes: what the digital half gives it are fields, and
+// what that reads stays in the state.
+void coreHalf(Compilation& c, size_t module, DiagSink& sink);
 // Whether the compiled back end must refuse `c`: its digital half was split off (the
 // compiled path has no code for it yet). `why` names it.
 bool digitalHalfDropped(const Compilation& c, std::string& why);

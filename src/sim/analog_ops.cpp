@@ -197,6 +197,15 @@ static double sideOf(const vams_op_state* acc, double x) {
   return (acc->flags & VAMS_OP_HAPPENED) && std::fabs(x) <= 1e-5 * std::fabs(acc->a) ? 0.0 : x;
 }
 
+// Where x comes from: the last point or, where a digital value has made it jump at this time, the first solution of it.
+struct From {
+  bool below, above;
+  explicit From(const vams_op_state* acc) : below(acc->a < 0.0), above(acc->a > 0.0) {
+    if (!(acc->flags & VAMS_OP_LEFT) || std::fabs(acc->b) <= 1e-5 * std::fabs(acc->a)) return;
+    below = below || acc->b < 0.0, above = above || acc->b > 0.0;
+  }
+};
+
 // cross(x, dir, time_tol, expr_tol, enable): x goes through zero between two transient
 // points, in the direction `dir` names (LRM 5.10.3.1).
 double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_state* next, const double* args,
@@ -205,7 +214,8 @@ double vams_op_cross(const vams_step* step, const vams_op_state* acc, vams_op_st
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0), enable = arg(args, nargs, 4, 1.0);
   bool moving = stepping(step, acc);
-  bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
+  const From from(acc);
+  bool rising = moving && from.below && x >= 0.0, falling = moving && from.above && x <= 0.0;
   next->valid = 1;
   next->a = sideOf(acc, x);
   // LRM 5.10.3.1: a direction other than -1, 0 and +1 generates no event.
@@ -221,7 +231,7 @@ double vams_op_above(const vams_step* step, const vams_op_state* acc, vams_op_st
   clearPartials(partials, nargs);
   next->flags = 0;
   double x = arg(args, nargs, 0, 0.0), enable = arg(args, nargs, 3, 1.0);
-  bool fire = x >= 0.0 && (!acc->valid || acc->a < 0.0);
+  bool fire = x >= 0.0 && (!acc->valid || From(acc).below);
   next->valid = 1;
   next->a = sideOf(acc, x);
   if (fire && enable != 0.0 && acc->valid && !(acc->flags & VAMS_OP_HAPPENED))

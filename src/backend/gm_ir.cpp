@@ -662,14 +662,41 @@ LLVMValueRef maskedCall(Unit& x, LLVMBuilderRef b, const char* name, std::array<
                              LLVMCreateEnumAttribute(x.c, LLVMGetEnumAttributeKindForName("align", 5), align));
   return call;
 }
+// The same element by element, for a text that another LLVM reads: how the alignment is given has changed between two versions, and
+// neither takes the other's. `each(pointer, element)`: the pointer of an element that is masked off is a place of its own.
+template <class Each>
+void apart(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, LLVMValueRef mask, Each&& each) {
+  const LLVMBasicBlockRef entry = LLVMGetEntryBasicBlock(LLVMGetBasicBlockParent(LLVMGetInsertBlock(b)));
+  const LLVMBuilderRef top = LLVMCreateBuilderInContext(x.c);
+  LLVMPositionBuilderBefore(top, LLVMGetFirstInstruction(entry));
+  const LLVMValueRef nowhere = LLVMBuildAlloca(top, LLVMGetElementType(ty), "");
+  LLVMDisposeBuilder(top);
+  for (unsigned l = 0; l < LLVMGetVectorSize(ty); ++l)
+    each(LLVMBuildSelect(b, LLVMBuildExtractElement(b, mask, x.ci32(l), ""),
+                         LLVMBuildExtractElement(b, ptrs, x.ci32(l), ""), nowhere, ""),
+         x.ci32(l));
+}
 }  // namespace
 
 LLVMValueRef maskedGather(Unit& x, LLVMBuilderRef b, LLVMTypeRef ty, LLVMValueRef ptrs, unsigned align,
                           LLVMValueRef mask, LLVMValueRef passThrough) {
+  if (x.core) {
+    LLVMValueRef all = LLVMGetPoison(ty);
+    apart(x, b, ty, ptrs, mask, [&](LLVMValueRef p, LLVMValueRef l) {
+      const LLVMValueRef v = LLVMBuildLoad2(b, LLVMGetElementType(ty), p, "");
+      LLVMSetAlignment(v, align);
+      all = LLVMBuildInsertElement(b, all, v, l, "");
+    });
+    return LLVMBuildSelect(b, mask, all, passThrough, "");
+  }
   return maskedCall(x, b, "llvm.masked.gather", {ty, LLVMTypeOf(ptrs)}, {ptrs, mask, passThrough}, 0, align);
 }
 void maskedScatter(Unit& x, LLVMBuilderRef b, LLVMValueRef value, LLVMValueRef ptrs, unsigned align,
                    LLVMValueRef mask) {
+  if (x.core)
+    return apart(x, b, LLVMTypeOf(value), ptrs, mask, [&](LLVMValueRef p, LLVMValueRef l) {
+      LLVMSetAlignment(LLVMBuildStore(b, LLVMBuildExtractElement(b, value, l, ""), p), align);
+    });
   maskedCall(x, b, "llvm.masked.scatter", {LLVMTypeOf(value), LLVMTypeOf(ptrs)}, {value, ptrs, mask}, 1, align);
 }
 }  // namespace be

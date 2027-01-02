@@ -277,6 +277,8 @@ struct Lowering {
     }
     for (const elab::Routine& r : k.routines)
       for (uint32_t p : r.ports) objs.push_back(p);
+    for (const TimingCheckRt& t : k.timingChecks)  // a violation turns its notifier
+      if (t.notifier != kNone32) w.lvalObjs(t.notifier, objs);
     std::vector<uint8_t> own(k.drivers.size(), 0);
     for (const ContAssign& a : k.assigns)
       for (uint32_t d : a.drivers) own[d] = 1;

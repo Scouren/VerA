@@ -40,7 +40,8 @@ void FlowBody::unit(uint32_t u) {
     keeps = d.holds(u) ? &kept.at(u) : nullptr;
     run(code, nullptr);
     running = outside;
-    for (uint32_t i = 0; i < mine.vars.size(); ++i) nets[mine.vars[i].ref].push_back(Seg{0, readVar(i)});
+    for (uint32_t i = 0; i < mine.vars.size(); ++i)
+      if (!borrowed.contains(mine.vars[i].ref)) nets[mine.vars[i].ref].push_back(Seg{0, readVar(i)});
   } else {
     const ContAssign& a = k.assigns[un.id];
     uint32_t pos = k.lvals[a.lval].width;
@@ -48,7 +49,8 @@ void FlowBody::unit(uint32_t u) {
     for (uint32_t x1 : a.drivers) {
       const Driver& r = k.drivers[x1];
       pos -= r.width;
-      nets[Ref{k.rep(r.obj), r.elem}].push_back(Seg{static_cast<uint32_t>(r.lo), part(v, pos, r.width)});
+      if (const Ref to1{k.rep(r.obj), r.elem}; !borrowed.contains(to1))
+        nets[to1].push_back(Seg{static_cast<uint32_t>(r.lo), part(v, pos, r.width)});
     }
   }
   body = outer;
@@ -57,7 +59,7 @@ void FlowBody::unit(uint32_t u) {
 
 void FlowBody::forgetNeeds() {
   texts.assign(1, Text{}), bodyOf.clear(), processText.clear(), readersOf.clear(), placeOf.clear(), unitsAt.clear(),
-      inputsFirst.clear();
+      inputsFirst.clear(), borrowed.clear();
   running = 0;
 }
 
@@ -182,6 +184,15 @@ void FlowBody::settleNeeds() {
 }
 
 void FlowBody::evaluateHere() {
+  for (const Ref& r : borrowed) {
+    const Lent& l = lent.at(r);
+    const uint32_t w = k.objects[r.obj].width;
+    LLVMValueRef b = loadCell(bytePtr(st, l.plane), w), u = nullptr;
+    if (!slow) u = nonzero(std::exchange(b, nullptr));
+    if (!slow && !checked)
+      giveUp(std::exchange(u, nullptr));  // (the registers are all known, so this is, too, for the most part)
+    nets[r].push_back(Seg{0, V{loadCell(bytePtr(st, l.at), w), b, w, u}});
+  }
   if (auto it = unitsAt.find(Place{0, 0}); it != unitsAt.end())
     for (uint32_t u : it->second) unit(u);
 }

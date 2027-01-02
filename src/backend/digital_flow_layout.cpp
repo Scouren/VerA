@@ -510,57 +510,90 @@ void Flow::layoutViews(const std::function<uint32_t(uint64_t)>& room) {
       const uint32_t w = width(j);
       out.fields.push_back(Field{vd_field::Out, values + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
       out.fields.push_back(Field{vd_field::OutX, planes + at[j], cellBytes(w), w, 1, c.outs[j], view, {}});
+      if (lends[j]) lent.emplace(c.refs[c.outs[j]], Lent{values + at[j], planes + at[j], view, ranks[view]});
     }
   }
 }
 
 // What nobody but somebody outside looks at, a dump for the most part: nets that hang on the same registers and inputs
-// are one view, which then rests as long as these do (viewFunction).
+// are one view, which then rests as long as these do (viewFunction). Under a dump every net is in some view, and the logic
+// of one is under many others. What is under a net hangs on no more than the net does: so the views are in an order, by
+// how much they hang on, and one reads the nets of those before it instead of computing them again.
 void Flow::cutViews() {
-  constexpr size_t kMostBelow = 256, kMostViews = 1024;
+  constexpr uint32_t kMostBelow = 256, kMostViews = 1024, kPieces = 16;
   constexpr uint32_t kSmall = 40;  // a view that costs less joins one that hangs on more
+  constexpr uint32_t kWorth = 20;  // what costs less is computed again
   using Below = std::vector<uint32_t>;
   std::map<uint32_t, Below> below;  // per unit: what is no net under it; {kNone32}: a lot
+  std::map<uint32_t, uint32_t> weight;  // ... its cost with the logic under it, down to what is read from other views
   auto under = [&](uint32_t u, auto&& self) -> const Below& {
     auto [it, isNew] = below.try_emplace(u);
     if (!isNew) return it->second;
     std::set<uint32_t> all;
+    uint32_t price = unitCost(u);
     d.eachInput(u, [&](uint32_t o) {
       const bool net = d.cls[o] == Class::Net;
       if (!net || std::ranges::any_of(d.drivers[o], [&](uint32_t v) { return d.sticks(v); })) all.insert(o);
+      uint32_t its = 0;
       if (net && all.size() <= kMostBelow)
         for (uint32_t v : d.drivers[o])
           if (v != u) {
             const Below& more = self(v, self);
-            all.insert(more.begin(), more.end());
+            all.insert(more.begin(), more.end()), its += weight[v];
           }
+      if (its < kWorth) price += its;
     });
+    weight[u] = price;
     below[u] = all.size() > kMostBelow || all.contains(kNone32) ? Below{kNone32} : Below(all.begin(), all.end());
     return below[u];
   };
   struct View {
     Below hangsOn;
-    uint32_t cost = 0;
+    uint32_t rank = 0, cost = 0;
     std::vector<uint32_t> outs;
   };
   std::vector<View> found;
-  std::map<std::pair<Below, uint32_t>, uint32_t> numberOf;
+  std::map<Below, uint32_t> numberOf;
+  auto put = [&](uint32_t view, uint32_t j, uint32_t price) {
+    found[view].cost += price, found[view].outs.push_back(j);
+  };
+  struct Far {                  // a net that hangs on a lot
+    uint32_t last, out, price;  // `last`: of the units that drive it, in the order of evaluation
+  };
+  std::vector<Far> far;
+  lends.assign(c.outs.size(), !k.plan.dumped.empty());
   for (uint32_t j = 0; j < c.outs.size(); ++j) {
     const Ref& r = c.refs[c.outs[j]];
     std::set<uint32_t> all;
-    uint32_t price = 0;
+    uint32_t price = 0, whole1 = 0, last = 0, bits = 0;
     for (uint32_t u : d.driversOf(r.obj, r.elem, 0, k.objects[r.obj].width))
       if (c.drives(u, r.obj, r.elem, 0, k.objects[r.obj].width)) {
         const Below& b = under(u, under);
-        all.insert(b.begin(), b.end()), price += unitCost(u);
+        all.insert(b.begin(), b.end()), price += unitCost(u), whole1 += weight[u], last = std::max(last, u);
+        if (d.holds(u) || d.sticks(u) || d.listed(u) || letsGo(u)) lends[j] = 0;
+        if (k.plan.units[u].proc)
+          bits = k.objects[r.obj].width;
+        else
+          for (uint32_t x1 : k.assigns[k.plan.units[u].id].drivers)
+            if (const Driver& dr = k.drivers[x1]; k.rep(dr.obj) == r.obj && dr.elem == r.elem) bits += dr.width;
       }
+    if (whole1 < kWorth || bits < k.objects[r.obj].width) lends[j] = 0;  // (a bit that nobody drives is unknown)
     Below key(all.begin(), all.end());
-    uint32_t place = 0;
-    if (key.size() > kMostBelow || all.contains(kNone32) || found.size() >= kMostViews)
-      key = {kNone32}, place = static_cast<uint32_t>(uint64_t(j) * 16 / c.outs.size());
-    auto [it, isNew] = numberOf.try_emplace({key, place}, static_cast<uint32_t>(found.size()));
-    if (isNew) found.push_back({key, 0, {}});
-    found[it->second].cost += price, found[it->second].outs.push_back(j);
+    if (key.size() > kMostBelow || all.contains(kNone32) || found.size() >= kMostViews) {
+      far.push_back({last, j, price});
+      continue;
+    }
+    const uint32_t rank1 = 1 + static_cast<uint32_t>(key.size());
+    auto [it, isNew] = numberOf.try_emplace(std::move(key), static_cast<uint32_t>(found.size()));
+    if (isNew) found.push_back({it->first, rank1, 0, {}});
+    put(it->second, j, price);
+  }
+  std::ranges::stable_sort(far, {}, &Far::last);  // (each reads only nets that come before it)
+  for (size_t i = 0; i < far.size(); ++i) {
+    const uint32_t piece = static_cast<uint32_t>(i * kPieces / far.size());
+    if (i == 0 || found.back().rank != 2 + kMostBelow + piece)
+      found.push_back({{kNone32}, 2 + kMostBelow + piece, 0, {}});
+    put(static_cast<uint32_t>(found.size() - 1), far[i].out, far[i].price);
   }
   for (size_t i = 0; i < found.size(); ++i) {
     if (found[i].cost >= kSmall) continue;
@@ -575,7 +608,8 @@ void Flow::cutViews() {
   }
   for (View& v : found) {
     if (v.outs.empty()) continue;
-    views.push_back(std::move(v.outs));
+    std::ranges::sort(v.outs);  // (what changes together lies together, for the most part)
+    views.push_back(std::move(v.outs)), ranks.push_back(v.rank);
     // It is asked for once a cycle at the most, that is every other step.
     bool often = !k.seen || v.hangsOn == Below{kNone32};
     if (!often) {

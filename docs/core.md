@@ -1,15 +1,39 @@
 # The device output: `--emit=core`
 
-A model as LLVM IR text for a circuit simulator that has an LLVM of its own (for the first one: the LLVM 22 inside Zig 0.17.1). Numbers in, numbers out: no library to link but
-`fma` where the processor has none, no `malloc`, no thread, no file, no global that is written. It is to replace the contract library ([outputs.md](outputs.md)).
+A model for a circuit simulator, as LLVM IR text or, with `--shared`, as a [library](#as-a-library). Numbers in, numbers out: no library to link, no `malloc`, no thread, no file, no global that
+is written. It is to replace the contract library ([outputs.md](outputs.md)).
+
+## As a text
+
+For a simulator that has an LLVM of its own, such as the LLVM 22 inside Zig 0.17.1:
 
     vera --emit=core --name=diode -o diode.ll diode.va
     zig cc -Wno-override-module -target x86_64-linux-gnu.2.17 -mcpu=x86_64_v3 -O3 -c diode.ll
 
 The object has the symbols `vera_v15_<name>__<entry>` and no other. `runtime/vams_core.h` is the interface in C. The text names no machine, no path and no date; the same source
-gives the same bytes. Vectors are of 4 doubles at most, which every target splits as it must; `fma` is called by that name, so ask for a processor that has it.
+gives the same bytes. Vectors are of 4 doubles at most, which every target splits as it must; `fma` is called by that name, so ask for a processor that has it. So are `memcpy` and `memset`,
+which LLVM calls for a few hundred bytes and more.
 
-`--depfile=diode.d` beside `-o` writes a rule of make with every file the text was made of: the source, what it includes, and the shape of a kernel.
+## As a library
+
+    vera --emit=core --shared --name=diode --values --messages --target-cpu=x86-64-v3 -o diode.so diode.va
+
+One run, one file, and nothing on the machine but VerA: its own LLVM compiles the text, and the `ld.lld` that a release and the Nix packages carry links it (elsewhere: on the `PATH`, or where
+`$VERA_LD_LLD` says). With `--values` and `--messages` their entries are in it too, compiled beside the device (`-j3`: at the same time), from the same files with the same macros.
+
+* **It stands alone.** It needs no other library and no symbol of the process that opens it, not even the C library's `memcpy`; nothing runs when it is opened; it lies at any address, and
+  calls its own entries even beside another library with the same names. What can be seen of it are the entries that the texts have, and no other symbol.
+* **The processor is always named.** A library is kept and opened on other machines, so without `--target-cpu` there is none: an error says so. The name is one of LLVM's (`x86-64-v3`, `znver4`,
+  `neoverse-n1`), and features may follow, each with its sign: `x86-64-v3,+avx512f,-fma`. `native` is the processor VerA runs on, with all it has. The library does not ask which processor opens
+  it: one that lacks an instruction stops at it (`SIGILL`), so name one that all your machines have.
+* **What the processor lacks is refused** (`VA0903`), by name: a model with an exponential needs `fma`, which plain `x86-64` does not have. So is a processor or a feature that
+  VerA's LLVM does not know, `x86_64_v3` for instance: that is Zig's spelling.
+* **The arithmetic is the text's.** It allows no contraction of `a * b + c` and no other freedom, so the library has the numbers that any LLVM makes of the text, to the last bit.
+* **The optimiser** is LLVM's own at `-O2` (`default<O2>`), not the shorter list of passes that kernels of the other outputs get: the entries give the kernels constants, which only a pass over the
+  whole module carries into them. With the short list one element of BSIM4 alone takes a third more instructions.
+* A [kernel by shape](#kernels-by-shape) is a text alone: it links with its model.
+
+`--depfile=diode.d` beside `-o` writes a rule of make with every file the output was made of: the source, what it includes, and the shape of a kernel.
 
 ## The entries
 
@@ -212,8 +236,10 @@ parsed again, verified, and searched for calls without a body.
 
 ## Held to
 
-* `vera-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`.
-* `unittests/test_core.cpp`: limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
+* `vera-test --exe-vs-run`: every testbench of `tests/` whose module this output takes, driven through it (`./model --device=core:...`), has the numbers of `--run`. The device is the library of `--shared`.
+* The library beside `zig cc -shared -nostdlib -fPIC -O3` of Zig 0.17.1 on the three texts, for `x86-64-v3`: 59 models, 30 random cards, 5 points of 64 elements in parts of 1 to 45, every entry:
+  no number differs in a bit.
+* `unittests/test_core.cpp`: the library and what it asks of its process; limits beside SPICE's rules written out, charges along accepted points, a batch in parts; a kernel beside its model; the same kernel from a device with other names.
 * `tools/core_kernel.py LIBRARY.so MODEL KERNEL KERNEL.shape`: a kernel beside `linearize` of its model on 5,000 points, half of them with ties, and on random cards near the shape's that `admit` takes:
   within 1e-12 of the largest number of its plane, or within ten times what the model moves by with the last place of its inputs; each width, `mixed` and parts of a chunk by bits.
 * `tools/core_card.py LIBRARY.so MODEL KERNEL KERNEL.shape KERNEL.ptx`: the image on an NVIDIA card beside the host's `window`, bit for bit. On an RTX 3070, 17 of the simulator's shapes, 20 random windows

@@ -239,7 +239,12 @@ TEST(outputs_do_not_depend_on_the_cache_or_the_threads) {
   same(src, {"--emit=shared"});
   same(src, {"--emit=osdi"});
   same(src, {"--emit=exe", "--top=ops"});
-  same(src, {"--emit=shared", "--lto=all", "--target-cpu=x86-64-v3"});
+#ifdef __x86_64__
+  const std::string other = "--target-cpu=x86-64-v3";
+#else
+  const std::string other = "--target-cpu=generic";
+#endif
+  same(src, {"--emit=shared", "--lto=all", other});
   same(dig, {"--emit=exe"});
   same(dig, {"--emit=shared"});
 }

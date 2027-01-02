@@ -203,22 +203,6 @@ struct LinkPlan {
   std::vector<std::string> after;      // system libraries and flags
 };
 
-// Writes `bytes` as the output file, as a linker does: a new file (the old one may be running).
-std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable) {
-  std::error_code ignored;
-  if (fs::is_regular_file(output, ignored)) fs::remove(output, ignored);
-  int fd = ::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, executable ? 0777 : 0666);
-  size_t at = 0;
-  while (fd >= 0 && at < bytes.size()) {
-    ssize_t n = ::write(fd, bytes.data() + at, bytes.size() - at);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
-    at += static_cast<size_t>(n);
-  }
-  if (fd < 0 || ::close(fd) != 0 || at != bytes.size()) return std::unexpected("cannot write " + output);
-  return {};
-}
-
 // The objects as files in `dir`, and their names to `args`: relative ones, so that nothing of the directory gets into
 // the output.
 std::expected<void, std::string> writeObjects(std::span<const std::string> objects, const fs::path& dir,
@@ -577,6 +561,21 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 }
 
 }  // namespace
+
+std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable) {
+  std::error_code ignored;
+  if (fs::is_regular_file(output, ignored)) fs::remove(output, ignored);
+  int fd = ::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, executable ? 0777 : 0666);
+  size_t at = 0;
+  while (fd >= 0 && at < bytes.size()) {
+    ssize_t n = ::write(fd, bytes.data() + at, bytes.size() - at);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    at += static_cast<size_t>(n);
+  }
+  if (fd < 0 || ::close(fd) != 0 || at != bytes.size()) return std::unexpected("cannot write " + output);
+  return {};
+}
 
 // lld, the one of our own LLVM first: older ones cannot read our bitcode. $VERA_LD_LLD, then
 // ld.lld in the directories an installation of libLLVM has beside it, ld.lld-<major>, ld.lld.

@@ -135,7 +135,7 @@ is the folder that VerA is installed in.
 | Option | Meaning |
 |---|---|
 | `-O0` to `-O3` | how much LLVM optimises (default `-O2`). `-O0` compiles fastest |
-| `--target-cpu=CPU` | `native` (the default), one of the levels `x86-64`, `x86-64-v2`, `x86-64-v3` and `x86-64-v4`, or a processor by LLVM's name. An output for other machines names one that they all have |
+| `--target-cpu=CPU` | `native` (the default), one of the levels `x86-64`, `x86-64-v2`, `x86-64-v3` and `x86-64-v4`, or a processor by LLVM's name; features may follow, each with its sign: `x86-64-v3,+avx512f,-fma`. An output for other machines names one that they all have |
 | `--freeze-params` | bake the parameters' defaults in, so that everything that hangs on them alone is computed at compile time |
 | `--fast-math` | let LLVM reorder and contract operations. Without it compiled code gives the numbers of `--run`, to the last bit |
 | `--vector-width=N` | 2, 4 or 8 instances in one vector of a batch kernel (default: the widest the processor has) |
@@ -154,6 +154,7 @@ Options of single outputs:
 | `--values` | `core` | an object with the operating-point values alone |
 | `--messages` | `core` | an object with what the source prints alone: the formats of its `$strobe` and so on, and an entry that gives the numbers |
 | `--digital` | `core` | the digital file of a Verilog design, which links with `libvamscore.a` ([core-mixed.md](https://github.com/Scouren/VerA/blob/main/docs/core-mixed.md)) |
+| `--shared` | `core` | a shared library instead of the text, for the processor that `--target-cpu` has to name; `--values` and `--messages` add their entries to it |
 | `--shape=FILE` | `core` | a straight-line kernel for the cards of this file |
 | `--gpu=TARGET[:CPU],...` | `shared`, `lib` | put images for graphics cards into the library (VA0906 names a module that cannot have one) |
 

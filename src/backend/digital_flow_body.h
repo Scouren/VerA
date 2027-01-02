@@ -127,6 +127,18 @@ struct FlowBody {
   std::vector<uint8_t> wrote, late;              // ... written so far; read after that (found by a trial run)
   bool slow = false, trial = false;
   bool inView = false;   // a view is being made
+  // While a view is made: nets that another one computes, which is run before it (vd_component::needs). A view reads only those of a smaller
+  // rank, so there is no circle.
+  struct Lent {
+    uint32_t at, plane, view, rank;  // where its value lies in the state, and its unknown bits
+  };
+  std::map<Ref, Lent> lent;
+  uint32_t rank = 0;  // of the view that is being made; 0: none is
+  const Lent* lentTo(const Ref& r, uint32_t reader) const {
+    const auto it = reader ? lent.find(r) : lent.end();
+    return it != lent.end() && it->second.rank < reader ? &it->second : nullptr;
+  }
+  std::set<Ref> borrowed;  // ... that the function being made reads
   bool checked = false;  // fast, but the registers may have unknown bits: they are looked at
   bool inLoop = false;   // the statement stands in a loop that stays one
   std::map<uint32_t, FlowKernel::Say*>* asked =
@@ -206,6 +218,7 @@ struct FlowBody {
     const Expr& e = k.exprs[id];
     auto net = [&](uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
       if (d.cls[o] != Class::Net) return;
+      if (lentTo(Ref{o, elem}, rank)) return void(borrowed.insert(Ref{o, elem}));
       if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width)) lo = 0, w = k.objects[o].width;
       for (uint32_t u : d.driversOf(o, elem, lo, w))
         if (c.drives(u, o, elem, lo, w)) unitOf(u, o, elem);

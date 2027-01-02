@@ -77,6 +77,7 @@ struct CycleComponent {
   LLVMValueRef run = nullptr,
                check = nullptr;  // check: null when it cannot stop; else the cycle can be done when it gives 1
   std::vector<LLVMValueRef> views;
+  std::vector<std::set<uint32_t>> needs;  // of a `flow`, per view: those that have to be run before it
   // A `flow` (null else): `step(tile, uniforms, fired)` is `run` for one cycle; `wake(tile, uniforms)`
   // (or null) comes before it when an input may have changed; `edges` as in vd_component.
   // `tick`: `step` without the groups that its own clocks wake.

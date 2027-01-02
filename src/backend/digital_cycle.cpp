@@ -684,6 +684,15 @@ struct Tables {
                                                 : f.depth),
                    x.table(slots, ".slots", 4), x.table(objs, ".objs", 4), array(consts, ".consts")});
   }
+  LLVMValueRef needs(const std::vector<std::set<uint32_t>>& of) {  // vd_component's
+    if (std::ranges::all_of(of, [](const std::set<uint32_t>& s) { return s.empty(); })) return null;
+    std::vector<uint32_t> all;
+    size_t at = of.size() + 1;
+    for (const std::set<uint32_t>& s : of) all.push_back(static_cast<uint32_t>(at)), at += s.size();
+    all.push_back(static_cast<uint32_t>(at));
+    for (const std::set<uint32_t>& s : of) all.insert(all.end(), s.begin(), s.end());
+    return x.table(all, ".needs", 4);
+  }
   void component(size_t i) {
     Emitter& e = *from.emitters[i];
     const FlowKernel* flow = from.flows[i].get();
@@ -721,6 +730,7 @@ struct Tables {
                             fn.checkUnknown,
                             x.ci64(fn.both.size()),
                             array(fn.both, ".views"),
+                            flow ? needs(flow->needs) : null,
                             flow ? flow->single : null,
                             flow && flow->edges ? flow->edges : null,
                             flow ? flow->window : null}));
@@ -728,7 +738,7 @@ struct Tables {
     c.run = fn.run, c.check = fn.check != null ? fn.check : nullptr, c.views = fn.views;
     c.groups = groups, c.tiles = (e.n + e.W - 1) / e.W, c.tileBytes = e.tileBytes, c.at = bytes, c.ordered = ordered;
     if (flow)
-      c.step = flow->step, c.tick = flow->tick, c.wake = flow->wake, c.edges = flow->edges,
+      c.needs = flow->needs, c.step = flow->step, c.tick = flow->tick, c.wake = flow->wake, c.edges = flow->edges,
       c.clockNets = flow->clockNets, c.clockInputs = flow->clockInputs;
     places(e, number, flow);
     bytes += uint64_t(c.tiles) * e.tileBytes;

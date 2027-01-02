@@ -52,6 +52,12 @@
 - What a device answers by itself has a warning (VA0912): `$port_connected`, `$xposition` and its like, `$simprobe`, a `$simparam` in the default of a parameter. `$simparam("iteration")`
   is refused.
 - `transition` and `slew` let a small signal pass as it is (LRM 4.5.8, 4.5.9). Such a device has the field `$analysis`.
+- `--shared`: the device as a shared library instead of a text, in one run, with `--values` and `--messages` in the same file. Before, a simulator needed a compiler for LLVM IR on
+  its users' machines. VerA compiles and links with what it brings along, and the library needs no other and no symbol of the process. Its processor has to be named
+  (`--target-cpu=x86-64-v3`): without one there is an error, never this machine's without a word ([docs/core.md](docs/core.md#as-a-library)).
+- `--target-cpu` takes features behind the processor, `x86-64-v3,+avx512f,-fma`, for every output. A processor or a feature that LLVM does not know is an error: before, a wrong feature was left
+  out with a warning, and a wrong processor ended the compiler in the middle.
+- The package `core` of the flake has the linker for it.
 
 **Verilog**
 
@@ -61,8 +67,9 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
-- Compiling a design with a value change dump takes less where instances repeat: what the dump looks at is compiled once for equal ones. 40 instances of a block of 60 lines: 7 s for 80 (half of
-  it was a single function, for a net chosen at run time among all of them, `q[sel]`); a mesh of 36 routers a third less.
+- Designs with a value change dump compile faster, and many of their programs run faster: what the dump looks at is compiled once for equal instances, and a net is computed once, not again for
+  every other net that hangs on it. 40 instances of a block of 60 lines and a net that is one of theirs, chosen at run time (`q[sel]`): 5 s for 85, and the program executes half the
+  instructions. A mesh of 16 routers takes a quarter of what it took to compile.
 
 **Installing**
 

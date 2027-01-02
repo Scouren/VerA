@@ -142,6 +142,9 @@ void Flow::findEqualViews() {
   std::map<std::string, std::vector<std::pair<uint32_t, Shape>>> alike;
   for (uint32_t v = 0; v < views.size(); ++v) {
     Shape s(d, &closed);
+    s.lent = [&](const Ref& r) {
+      return lentTo(r, ranks[v]) != nullptr;
+    };
     s.u32(rests[v]);
     for (uint32_t j : views[v]) {
       const Ref& r = c.refs[c.outs[j]];
@@ -359,6 +362,16 @@ bool Flow::viewFunctions(Twins& t) {
   for (size_t i = 0; i < 2 * first1.size(); ++i) {
     const Field& f = out.fields[viewFields[t.members[0]] + i];
     span(t, f.offset, f.bytes, [&](uint32_t m) { return out.fields[viewFields[t.members[m]] + i].offset; });
+  }
+  for (uint32_t n = 0; n < t.refs[0].size(); ++n) {
+    auto of = [&](uint32_t m) {
+      return t.refs[m][n] == kNone32 ? nullptr : lentTo(c.refs[t.refs[m][n]], ranks[t.members[m]]);
+    };
+    const Lent* l = of(0);
+    if (!l) continue;
+    const uint32_t bytes = cellBytes(k.objects[c.refs[t.refs[0][n]].obj].width);
+    span(t, l->at, bytes, [&](uint32_t m) { return of(m)->at; });
+    span(t, l->plane, bytes, [&](uint32_t m) { return of(m)->plane; });
   }
   // Called with a row, each load of which is one instruction more than the view has by itself: not worth it for a small one.
   constexpr uint64_t kPriceOfEntry = 8;

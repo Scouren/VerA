@@ -182,23 +182,14 @@ void Source::libraries() {
   }
 }
 
-// The device of --emit=core, compiled by VerA's own LLVM. What it has no place for is refused by name (VA0908,
-// VA0636).
+// The library of --emit=core --shared with its texts. What a device has no place for is refused by name (VA0908, VA0636).
 void Source::coreDevice() {
-  Transcript t = shell("exe", std::format("{} --emit=core --testbench-device -o model.ll {}", compiler, file));
+  Transcript t = shell("exe", std::format("{} --emit=core --shared --messages --testbench-device --target-cpu=native "
+                                          "-o core.so {}",
+                                          compiler, file));
   if (t.err.contains("error[VA0908]") || t.err.contains("error[VA0902]") || t.err.contains("error[VA0904]") ||
       t.err.contains("error[VA0636]"))
     return;
-  if (t.status == 0)
-    t = shell("exe", std::format("{} --emit=core --testbench-device --messages -o texts.ll {}", compiler, file));
-  std::string error;
-  for (const char* part : {"model", "texts"})
-    if (t.status == 0 && error.empty())
-      writeFile(
-          dir / "exe" / (std::string(part) + ".o"),
-          coreObject(readFile(dir / "exe" / (std::string(part) + ".ll")), *resolveTarget(CodegenOptions{}), 1, error));
-  if (t.status == 0 && error.empty()) t = shell("exe", "c++ -shared -o core.so model.o texts.o -lm");
-  if (!error.empty()) t = {1, "", error};
   if (t.status == 0) t = program("", " --device=core:./core.so");
   Transcript want = reference;
   if (t.status == want.status) t.err = want.err = "";

@@ -1137,6 +1137,8 @@ void Flow::unlessMoved(LLVMBasicBlockRef go) {
     for (size_t i = 0; i < all.size(); ++i)
       add(wires.at(u)[i], cellBytes(all[i].width)), add(wires.at(u)[i] + wirePlanes, cellBytes(all[i].width));
   }
+  for (const Ref& r : borrowed)
+    for (uint32_t at : {lent.at(r).at, lent.at(r).plane}) add(at, cellBytes(k.objects[r.obj].width));
   std::ranges::sort(bytes);
   std::vector<std::pair<LLVMValueRef, uint32_t>> pieces;  // where, how many bytes
   for (size_t i = 0; i < bytes.size();) {
@@ -1174,7 +1176,7 @@ void Flow::unlessMoved(LLVMBasicBlockRef go) {
 }
 
 LLVMValueRef Flow::viewFunction(uint32_t part) {
-  slow = true, trial = true, inView = true;
+  slow = true, trial = true, inView = true, rank = ranks[part];
   forgetNeeds();
   std::map<uint32_t, std::vector<uint32_t>>
       kept1;  // what hangs on its past; of other logic the parts have kept what they read, not all it drives
@@ -1189,6 +1191,11 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
       if (c.drives(u, obj, elem, 0, f->width)) needHere(u);
   }
   settleNeeds();
+  for (const Ref& r : borrowed)
+    for (size_t m = 0; m < (shared ? shared->members.size() : 1); ++m) {
+      const Ref& its = shared ? c.refs[shared->refs[m][shared->refN.at(refOf(r.obj, r.elem))]] : r;
+      out.needs[shared ? shared->members[m] : part].insert(lent.at(its).view);
+    }
   if (shared)
     begin(std::format("{}_view_{}_all", name, part), x.i64, {x.ptr});
   else
@@ -1239,7 +1246,7 @@ LLVMValueRef Flow::viewFunction(uint32_t part) {
   else
     LLVMBuildBr(B(), go);
   std::swap(kept1, wires);
-  inView = false;
+  inView = false, rank = 0;
   return endView();
 }
 

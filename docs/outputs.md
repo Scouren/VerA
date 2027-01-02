@@ -5,7 +5,7 @@
 | transcript | `--run` | the AMIR interpreter, the digital kernel | goldens checked by hand, both standards clause by clause, the conformance suite |
 | program | `--emit=exe` | the point form with the same runner; compiled processes with the same kernel | `--run`, byte for byte |
 | contract library | `--emit=shared`, `--emit=lib` | the node form, `runtime/vams_device.c` | the interpreter; a C host; `--run` |
-| device for a simulator | `--emit=core` | the node form as LLVM IR text, no library | `--run`; VerA 0.23.0 beside it |
+| device for a simulator | `--emit=core` | the node form as LLVM IR text, or with `--shared` as a library that needs no other | `--run`; VerA 0.23.0 beside it |
 | digital file for a simulator | `--emit=core --digital` | the compiled processes as LLVM IR text, `libvamscore.a` with the digital kernel | `--run`; circuits with closed forms |
 | OSDI library | `--emit=osdi` | the node form, `runtime/vams_osdi.c` | the same, and ngspice 47 beside openvaf-r |
 | RTLIL | `--emit=rtlil` | the elaborated design, no LLVM | `--run`, Yosys 0.72 |

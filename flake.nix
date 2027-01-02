@@ -94,12 +94,16 @@
             };
           };
 
-          # For who only wants --emit=core (LLVM IR as text), --run and --emit=rtlil: the program and the standard's files beside it,
-          # without a C compiler, a linker and the run-time libraries that compiled programs need.
+          # For who only wants --emit=core (as text or as a library), --run and --emit=rtlil: the program, the standard's files beside it
+          # and LLVM's linker, without a C compiler and the run-time libraries that compiled programs need.
           core =
             pkgs.runCommand "vera-core-${version}"
               {
-                nativeBuildInputs = [ pkgs.removeReferencesTo ];
+                nativeBuildInputs = [
+                  pkgs.removeReferencesTo
+                  pkgs.makeBinaryWrapper
+                  stdenv.cc # of the check below, not of the package
+                ];
                 disallowedReferences = [ vera ];
                 meta = vera.meta // {
                   description = "The VerA compiler alone: --emit=core, --run, --emit=rtlil";
@@ -111,9 +115,12 @@
                 cp -r ${vera}/share/vera/stdlib $out/bin/stdlib
                 chmod -R u+w $out/bin
                 remove-references-to -t ${vera} $out/bin/vera
+                wrapProgram $out/bin/vera --inherit-argv0 --set-default VERA_LD_LLD ${llvm.lld}/bin/ld.lld
                 cd $TMPDIR
                 for f in ${./docs/examples}/{diode.va,counter.v}; do $out/bin/vera --run $f > /dev/null; done
                 $out/bin/vera --emit=core --name=diode -o diode.ll ${./docs/examples}/diode.va && grep -q "vera_v[0-9]*_diode__linearize" diode.ll
+                PATH= $out/bin/vera --emit=core --shared --values --messages --target-cpu=native --name=diode -o diode.so ${./docs/user/examples/host/diode.va}
+                cc -I${vera}/include/vera ${./docs/user/examples/host/core.c} ./diode.so -o core -lm && ./core | grep -q iterations
               '';
         in
         {

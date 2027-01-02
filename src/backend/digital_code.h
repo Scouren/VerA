@@ -182,8 +182,8 @@ struct Gen {
     LLVMValueRef looked =
         nullptr;  // alloca: the inputs written since the kernels last looked at them (CycleComponent::wake)
     uint32_t clockInputs = 0;  // the inputs that clocks made of nets hang on
-    std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef>
-        viewed;  // (component, view) -> alloca: the tile it was last run for since the state changed, + 1
+    std::vector<LLVMValueRef>
+        viewed;  // per component an alloca: for each of its views the tile it was last run for since the state changed, + 1
     std::vector<LLVMBasicBlockRef> bb, out;              // per statement: its block; the way out to the body before it
     uint32_t at = 0;                                     // the statement being generated
     std::function<LLVMBasicBlockRef(uint32_t)> leave;    // digital_fuse.h: in place of leaveAt ...
@@ -242,6 +242,9 @@ struct Gen {
   // In the body, before a loop's head: into the express loop if it may run now.
   void tryExpress(Express& e, uint32_t pc);
   void forgetViews(Express& e);
+  LLVMValueRef viewMark(LLVMValueRef marks, uint32_t view);
+  std::map<std::pair<uint32_t, uint32_t>, LLVMValueRef> lookFns;
+  LLVMValueRef lookFunction(uint32_t comp, uint32_t view);  // a view behind those that it needs (CycleComponent::needs)
   // The block that leaves the express loop for the body's statement `pc`.
   LLVMBasicBlockRef leaveAt(uint32_t pc, const std::vector<LLVMBasicBlockRef>& back);
   // Goes on only where `good`; else out of the loop, to do statement `pc` in the body.

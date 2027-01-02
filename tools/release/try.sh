@@ -28,6 +28,7 @@ vera --emit=shared -o libsampler.so sampler.vams
 vera --emit=shared -o libdiode.so diode.va
 vera --emit=exe -o program diode.va && ./program --device=lib:./libdiode.so > program.txt && ./program --device=osdi:./diode.osdi > program.txt
 vera --emit=core --name=diode -o diode.ll diode.va && grep -q diode__linearize diode.ll
+env PATH=/nowhere "$(command -v vera)" --emit=core --shared --target-cpu=native -o diode.so diode.va && grep -q diode__linearize diode.so
 vera --emit=rtlil -DSYNTHESIS -o counter.il counter.v
 $gcc > /dev/null   # for an application of the user's own, in C
 cc -shared -fPIC -I/usr/include/vera hello_vpi.c -o hello.so && vera --run --vpi=./hello.so hello.v | grep "hello, 42"

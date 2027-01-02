@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -477,6 +478,7 @@ struct Shape {
   const std::vector<uint8_t>* closed = nullptr;
   std::vector<uint32_t> units;  // `closed`: all that it comes to, in the order of `unitN`
   Shape(Design& design, const std::vector<uint8_t>* places) : d(design), k(design.k), closed(places) {}
+  std::function<bool(const Ref&)> lent;  // a net that is read from a place, whoever drives it
   void u32(uint32_t v) { key.append(reinterpret_cast<const char*>(&v), 4); }
   void u64(uint64_t v) { key.append(reinterpret_cast<const char*>(&v), 8); }
 
@@ -509,6 +511,7 @@ struct Shape {
   void netOf(uint32_t o, uint32_t elem, int64_t lo, uint32_t w) {
     ref(o, elem);
     u64(static_cast<uint64_t>(lo)), u32(w);
+    if (lent && lent(Ref{o, elem})) return u32(0xFFFF0016u);
     if (lo < 0 || lo + int64_t(w) > int64_t(k.objects[o].width))
       lo = 0, w = k.objects[o].width;  // beyond its ends: the emitters take bits of the whole
     for (uint32_t u : d.driversOf(o, elem, lo, w)) {
@@ -770,6 +773,7 @@ struct FlowKernel {
   bool asksLate = false;  // its own clocks wake a process that has a system task: nobody asks before that runs
   uint32_t parts = 0, logic = 0;
   std::vector<LLVMValueRef> views;  // a function per part of Shape::outs
+  std::vector<std::set<uint32_t>> needs;  // ... and the views that have to be run before it
   std::vector<LLVMValueRef> made;   // every function, in the order to delete them backwards
 };
 // What a cycle of a component with one clock costs after a trial run (Kernel::seen), in instructions, roughly: as such

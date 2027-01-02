@@ -1016,6 +1016,94 @@ std::expected<CoreText, std::string> be::makeCore(const ModelInput& in, const St
   return text;
 }
 
+// What LLVM calls where a text clears or copies more than a few hundred bytes, for a library that has no C library beside it.
+// 128 bytes at a time, the last of them up to the end, over those before.
+static constexpr std::string_view kCoreMemory = R"(
+define hidden ptr @memset(ptr returned %to, i32 %byte, i64 %n) nounwind {
+  %b = trunc i32 %byte to i8
+  %one = insertelement <128 x i8> poison, i8 %b, i64 0
+  %all = shufflevector <128 x i8> %one, <128 x i8> poison, <128 x i32> zeroinitializer
+  %long = icmp uge i64 %n, 128
+  %last = add i64 %n, -128
+  br i1 %long, label %blocks, label %rest
+blocks:
+  %k = phi i64 [ 0, %0 ], [ %k.next, %blocks ]
+  %p = getelementptr i8, ptr %to, i64 %k
+  store <128 x i8> %all, ptr %p, align 1
+  %k.next = add i64 %k, 128
+  %more = icmp ult i64 %k.next, %last
+  br i1 %more, label %blocks, label %end
+end:
+  %q = getelementptr i8, ptr %to, i64 %last
+  store <128 x i8> %all, ptr %q, align 1
+  ret ptr %to
+rest:
+  %j = phi i64 [ 0, %0 ], [ %j.next, %byte.at ]
+  %done = icmp eq i64 %j, %n
+  br i1 %done, label %out, label %byte.at
+byte.at:
+  %r = getelementptr i8, ptr %to, i64 %j
+  store i8 %b, ptr %r, align 1
+  %j.next = add i64 %j, 1
+  br label %rest
+out:
+  ret ptr %to
+}
+define hidden ptr @memcpy(ptr returned noalias %to, ptr noalias %from, i64 %n) nounwind {
+  %long = icmp uge i64 %n, 128
+  %last = add i64 %n, -128
+  br i1 %long, label %blocks, label %rest
+blocks:
+  %k = phi i64 [ 0, %0 ], [ %k.next, %blocks ]
+  %s = getelementptr i8, ptr %from, i64 %k
+  %p = getelementptr i8, ptr %to, i64 %k
+  %v = load <128 x i8>, ptr %s, align 1
+  store <128 x i8> %v, ptr %p, align 1
+  %k.next = add i64 %k, 128
+  %more = icmp ult i64 %k.next, %last
+  br i1 %more, label %blocks, label %end
+end:
+  %t = getelementptr i8, ptr %from, i64 %last
+  %q = getelementptr i8, ptr %to, i64 %last
+  %w = load <128 x i8>, ptr %t, align 1
+  store <128 x i8> %w, ptr %q, align 1
+  ret ptr %to
+rest:
+  %j = phi i64 [ 0, %0 ], [ %j.next, %byte.at ]
+  %done = icmp eq i64 %j, %n
+  br i1 %done, label %out, label %byte.at
+byte.at:
+  %u = getelementptr i8, ptr %from, i64 %j
+  %r = getelementptr i8, ptr %to, i64 %j
+  %c = load i8, ptr %u, align 1
+  store i8 %c, ptr %r, align 1
+  %j.next = add i64 %j, 1
+  br label %rest
+out:
+  ret ptr %to
+}
+)";
+
+std::expected<std::string, std::string> coreLibrary(std::vector<std::string> objects, const TargetInfo& target) {
+  std::string error;
+  objects.push_back(coreObject(std::string(kCoreMemory), target, 2, error));
+  if (!error.empty()) return std::unexpected(error);
+  auto library = linkWithLld(objects, {"-shared", "--no-undefined", "-Bsymbolic", "--build-id=none"});
+  if (library) return library;
+  std::string missing;  // what LLVM calls by name, having no instruction for it
+  constexpr std::string_view kUndefined = "undefined symbol: ";
+  const std::string& said = library.error();
+  for (size_t at = 0; (at = said.find(kUndefined, at)) != std::string::npos;) {
+    const size_t name = at += kUndefined.size();
+    missing += (missing.empty() ? "`" : ", `") + said.substr(name, said.find_first_of(" \n", name) - name) + "`";
+  }
+  if (missing.empty()) return library;
+  return std::unexpected(
+      std::format("the processor `{}`{} has no instruction for {}, and the library calls no other: "
+                  "--target-cpu names one that has (`x86-64-v3`, say, in LLVM's spelling)",
+                  target.cpu, target.features.empty() ? "" : " with " + target.features, missing));
+}
+
 std::string coreObject(const std::string& text, const TargetInfo& target, int optLevel, std::string& error) {
   initLlvm();
   LLVMContextRef context = LLVMContextCreate();
@@ -1023,10 +1111,16 @@ std::string coreObject(const std::string& text, const TargetInfo& target, int op
   char* message = nullptr;
   std::string object;
   if (LLVMParseIRInContext(context, LLVMCreateMemoryBufferWithMemoryRangeCopy(text.data(), text.size(), "core"), &mod,
-                           &message))
+                           &message)) {
     error = takeMessage(message);
-  else
+  } else {
+    // What LLVM makes of a loop is no call of the C library (strlen, memcmp): there may be none.
+    for (LLVMValueRef f = LLVMGetFirstFunction(mod); f; f = LLVMGetNextFunction(f))
+      LLVMAddAttributeAtIndex(f, LLVMAttributeFunctionIndex,
+                              LLVMCreateStringAttribute(context, "no-builtins", 11, "", 0));
+    LLVMSetTarget(mod, target.triple.c_str());
     object = compileModuleObject(mod, target, optLevel, error);
+  }
   if (mod) LLVMDisposeModule(mod);
   LLVMContextDispose(context);
   return object;

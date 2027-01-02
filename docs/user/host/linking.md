@@ -4,7 +4,8 @@ There are four ways to put a VerA device into a program:
 
 - load a **shared library** while the program runs;
 - link a **library**, shared or static, when you build it;
-- compile the **core text** with your own sources;
+- compile the **core text** with your own sources, or open the library that
+  VerA makes of it;
 - send a **GPU image** to a graphics card.
 
 ## A library loaded at run time
@@ -111,9 +112,27 @@ the program and its commands:
 Any language that calls C can do the same. In a build of `make` or Ninja,
 `--depfile=diode.d` writes the rule with every file that the text was made of.
 
-A model that comes while the program runs is possible as well. A simulator
-that carries an LLVM compiles the text in memory; any other calls `clang
--shared` and loads the result with `dlopen`.
+### As a library
+
+With `--shared`, VerA compiles the text itself. Your users then need neither
+clang nor a C compiler, and a model may come while the program runs: call
+`vera` and open the result with `dlopen`. The same program, linked with the
+library:
+
+```console
+{{#include ../examples/host/coreshared.out}}
+```
+
+- **The processor** has to be named, for a library is kept and opened on other
+  machines: `--target-cpu=x86-64-v3`, say. Without it VerA makes none.
+  `--target-cpu=native` is for a library that stays on this machine.
+- **Nothing else is in the file, and nothing else is needed.** It has no
+  library behind it, no symbol that your program must supply, and nothing that
+  runs when it is opened. Its names are those of the text, for `dlsym`.
+- **`--values` and `--messages`** add the operating-point values and what the
+  source prints, which as texts are objects of their own.
+
+A simulator that carries an LLVM can also compile the text in memory.
 
 ## Graphics cards
 

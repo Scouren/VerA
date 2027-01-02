@@ -74,11 +74,16 @@ Kernel::CycleRun::Cell Kernel::outPlace(const CycleRun::Net& n) const {
 }
 // The nets of the view that `n` is in, for its tile, as the state is now.
 void Kernel::view(const CycleRun::Net& n) {
-  if (std::exchange(cycle.viewed[n.viewed], cycle.epoch) == cycle.epoch) return;
+  if (cycle.viewed[n.viewed] == cycle.epoch) return;  // (so it is most times)
   const vd_component& c = program->components[n.comp];
   const CycleRun::Component& x = cycle.comps[n.comp];
-  c.views[c.fields[n.field].depth][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes,
-                                              cycle.uniforms, 1, 1, 0);
+  const uint32_t number = c.fields[n.field].depth;
+  eachView(
+      c, number,
+      [&](uint32_t v) { return std::exchange(cycle.viewed[n.viewed + v - number], cycle.epoch) != cycle.epoch; },
+      [&](uint32_t v) {
+        c.views[v][x.unknown](cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, cycle.uniforms, 1, 1, 0);
+      });
 }
 
 // ---- which logic is behind a net ----

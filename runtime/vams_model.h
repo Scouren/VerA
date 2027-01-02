@@ -441,7 +441,7 @@ enum {
   VAMS_STATE_REVERT = 1,
   VAMS_STATE_QUERY = 2,
   /* At a discontinuity (LRM 8.4.5) the last update is a point just before it: the operators that hold a waveform
-   * (absdelay, transition, idt, slew, laplace_*) take their state from it, events, variables and files do not. The
+   * (absdelay, transition, idt, slew, laplace_*, last_crossing) take their state from it, events, variables and files do not. The
    * host does the same with its charges, evaluates the time of the discontinuity with `dt` the short step from
    * there, and commits. Returns 3; a library without it returns 0. */
   VAMS_STATE_COMMIT_WAVEFORMS = 3,

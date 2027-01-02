@@ -124,7 +124,7 @@ enum {
   /* ... in the accepted state: it came to be in an earlier solution of this time, and stays (vams_op_keep_event) */
   VAMS_OP_HAPPENED = 32,
   VAMS_OP_CROSSING = 64, /* the site waits for a value to come somewhere: cross(), above(), absdelta() */
-  /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*), not of events */
+  /* the site's state is of a waveform (idt, idtmod, absdelay, transition, slew, laplace_*, last_crossing), not of events */
   VAMS_OP_DYNAMIC = 4
 };
 void vams_op_state_copy(vams_op_state* to, const vams_op_state* from);

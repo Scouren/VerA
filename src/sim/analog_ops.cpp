@@ -563,10 +563,14 @@ double vams_op_last_crossing(const vams_step* step, const vams_op_state* acc, va
   double x = arg(args, nargs, 0, 0.0), dir = arg(args, nargs, 1, 0.0);
   bool moving = stepping(step, acc);
   double when = acc->valid ? acc->b : -1.0;
+  // At a discontinuity the state is that of the solution just before it (VAMS_OP_DYNAMIC): a value that jumps over 0 does
+  // it then, and not somewhere in the step that came before.
+  const double from = step->event_dt > 0.0 ? step->abstime - step->dt : step->t_accepted;
   bool rising = moving && acc->a < 0.0 && x >= 0.0, falling = moving && acc->a > 0.0 && x <= 0.0;
   if ((rising && (dir == 0.0 || dir == 1.0)) || (falling && (dir == 0.0 || dir == -1.0)))
-    when = step->t_accepted + (step->abstime - step->t_accepted) * (x != acc->a ? (0.0 - acc->a) / (x - acc->a) : 1.0);
+    when = from + (step->abstime - from) * (x != acc->a ? (0.0 - acc->a) / (x - acc->a) : 1.0);
   next->valid = 1;
+  next->flags = VAMS_OP_DYNAMIC;
   next->a = x;
   next->b = when;
   return when;

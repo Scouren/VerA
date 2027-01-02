@@ -241,7 +241,7 @@ class Device {
   virtual void accept() = 0;
   // A discontinuity right after the time of the last evaluation, a solution: it is the left limit
   // (LRM 8.4.5). What integrates or remembers a waveform (ddt, idt, absdelay, transition, slew,
-  // laplace_*) takes its state from it; nothing else is committed (events, variables, files, text).
+  // laplace_*, last_crossing) takes its state from it; nothing else is committed (events, variables, files, text).
   // The time of the discontinuity is then evaluated with `dt` the short step from there, and accepted. False, and
   // nothing done: the device cannot. `holdsWaveforms`: it has something of the kind.
   virtual bool acceptWaveforms() { return false; }

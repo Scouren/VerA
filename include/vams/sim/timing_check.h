@@ -73,6 +73,15 @@ class TimingCheck {
   uint64_t deadline() const { return timer_; }  // $timeskew / $fullskew: when expire() is due
   bool expire(uint64_t t);
 
+  // What a run has made of it, for a run that is saved. (Every member is named here: whoever adds one decides.)
+  template <class Fn>
+  void state(Fn&& f) {
+    auto& [spec, refs, datas, haveRef, haveData, lastRef, lastData, active, refFirst, stamp, timer, inWindow,
+           windowStart, windowEnd, windowEndSet, firstData, widthOpen] = *this;
+    f(refs, datas, haveRef, haveData, lastRef, lastData, active, refFirst, stamp, timer, inWindow, windowStart,
+      windowEnd, windowEndSet, firstData, widthOpen);
+  }
+
  private:
   bool refEvent(uint64_t t);
   bool dataEvent(uint64_t t);

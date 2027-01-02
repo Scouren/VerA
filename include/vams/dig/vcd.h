@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "vams/base/logic.h"
+#include "vams/sim/fileio.h"
 #include "vams/simd/kernels.h"
 
 namespace vams::dig {
@@ -33,6 +34,15 @@ class DumpFile {
   // $dumplimit, $dumpportslimit: the file stops growing at `bytes`; a comment says so (18.1.5, 18.3.4).
   void limit(uint64_t bytes) { limit_ = bytes; }
   bool stopped() const { return stopped_; }
+  // For a run that is saved: the file as it is now, and the rest as it is there.
+  struct Saved {
+    bool isOpen = false;
+    sim::FileState file;
+    uint64_t size = 0, limit = 0, pendingTime = 0, lastTime = 0;
+    bool timePending = false, stopped = false, anyTime = false;
+  };
+  Saved save();
+  bool restore(const Saved& s);  // the file is as it was then (FileTable::restore); false: it cannot be opened
 
  protected:
   bool open(const std::string& path);
@@ -50,6 +60,7 @@ class DumpFile {
   void stamp();
   void write();  // what `buffer_` holds, to the file
   std::FILE* f_ = nullptr;
+  std::string path_;
   static constexpr size_t kBuffer = 1 << 16;
   std::unique_ptr<char[]> buffer_;  // of an open file
   size_t used_ = 0;                 // ... of it
@@ -80,6 +91,11 @@ class VcdWriter : public DumpFile {
   void real(uint32_t var, double r);
   void event(uint32_t var);
   void unknown(uint32_t var);  // x (in a $dumpoff section)
+  template <class Fn>
+  void state(Fn&& f) {
+    f(lines_, kinds_, wide_);
+  }
+  bool has(size_t vars) const;  // what has been read is the state of so many variables
   // %.16g (18.2.1).
   static std::string realText(double r);
 

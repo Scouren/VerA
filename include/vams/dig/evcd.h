@@ -19,11 +19,19 @@ class EvcdWriter : public DumpFile {
 
   void value(uint32_t port, const std::string& states, const std::string& s0, const std::string& s1);
   void closeAt(uint64_t t);  // $vcdclose #t $end (18.3.6.1)
+  template <class Fn>
+  void state(Fn&& f) {
+    f(ports_);
+  }
 
  private:
   struct Port {
     std::string last;
     bool written = false;
+    template <class Fn>
+    void state(Fn&& f) {
+      f(last, written);
+    }
   };
   std::vector<Port> ports_;
 };

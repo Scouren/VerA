@@ -181,10 +181,16 @@ endmodule
   out.clear();
   CHECK_EQ(run({"--run", "+resume", "m.v"}, source, &out, &err), 0);
   CHECK_EQ(out, std::string("55 k 110 resets 1 fast 0 resume 1\n"));
-  std::ofstream(words) << "01 03\n";
-  out.clear(), err.clear();
+  std::ofstream(words) << "01 03\n";  // (the state has the memory, not the file that it came from)
+  out.clear();
+  CHECK_EQ(run({"--run", "+resume", "m.v"}, source, &out, &err), 0);
+  CHECK_EQ(out, std::string("55 k 110 resets 1 fast 0 resume 1\n"));
+  {
+    std::fstream damaged(state, std::ios::in | std::ios::out | std::ios::binary);
+    damaged.seekp(200), damaged.put('!');
+  }
   CHECK_EQ(run({"--run", "+resume", "m.v"}, source, &out, &err), 3);
-  CHECK(out.empty() && err.contains("has changed since"));
+  CHECK(err.contains("is damaged"));
   CHECK_EQ(run({"--run", "+resume", "m.v"}, "module m; integer other; initial $restart(\"" + state + "\"); endmodule\n",
                &out, &err),
            3);

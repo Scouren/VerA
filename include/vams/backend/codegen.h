@@ -301,7 +301,8 @@ std::string findLld();  // empty: none
 // `flags` does not name. `flags`: as GNU ld takes them, files by their absolute paths. The linked file, or an error.
 std::expected<std::string, std::string> linkWithLld(std::span<const std::string> objects,
                                                     const std::vector<std::string>& flags);
-// Writes `bytes` as the output file, as a linker does: a new file (the old one may be running).
+// Writes `bytes` beside the output file and puts them in its place. So a program that has the old file open keeps it, of two that
+// write the same file at once one wins and the file is whole at any time, and where the disk is full the old one stays.
 std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable);
 void resolveTools(const CodegenOptions& options, EmitKind emit, BackendServices& services);
 // lib<stem>.a, lib<stem>.so or <stem>, next to the current directory.

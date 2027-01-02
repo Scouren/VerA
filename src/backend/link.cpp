@@ -209,10 +209,7 @@ std::expected<void, std::string> writeObjects(std::span<const std::string> objec
                                               std::vector<std::string>& args) {
   for (size_t i = 0; i < objects.size(); ++i) {
     args.push_back(std::format("unit{}.o", i));
-    std::ofstream out(dir / args.back(), std::ios::binary);
-    out.write(objects[i].data(), static_cast<std::streamsize>(objects[i].size()));
-    out.close();  // a full disk shows here
-    if (!out) return std::unexpected("cannot write " + (dir / args.back()).string());
+    if (auto ok = writeOutput((dir / args.back()).string(), objects[i], false); !ok) return ok;
   }
   return {};
 }
@@ -563,18 +560,32 @@ unsigned lldMajor(const std::string& path, ObjectCache* cache) {
 }  // namespace
 
 std::expected<void, std::string> writeOutput(const std::string& output, std::string_view bytes, bool executable) {
-  std::error_code ignored;
-  if (fs::is_regular_file(output, ignored)) fs::remove(output, ignored);
-  int fd = ::open(output.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, executable ? 0777 : 0666);
-  size_t at = 0;
-  while (fd >= 0 && at < bytes.size()) {
-    ssize_t n = ::write(fd, bytes.data() + at, bytes.size() - at);
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
-    at += static_cast<size_t>(n);
+  std::error_code ec;
+  const fs::file_type now = fs::symlink_status(output, ec).type();
+  const bool replaces = now == fs::file_type::not_found || now == fs::file_type::regular;  // not /dev/null, /dev/stdout
+  const int mode = executable ? 0777 : 0666;
+  std::string file = output;
+  int fd = -1;
+  if (replaces)  // another `vera` may have this number, in another container
+    for (int k = 0; fd < 0 && (k == 0 || (errno == EEXIST && k < 1000)); ++k) {
+      file = (fs::path(output).parent_path() / std::format(".vera-{}-{}", ::getpid(), k)).string();
+      fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    }
+  else
+    fd = ::open(file.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+  const bool opened = fd >= 0;
+  bool ok = opened;
+  for (size_t at = 0; ok && at < bytes.size();) {
+    const ssize_t n = ::write(fd, bytes.data() + at, bytes.size() - at);
+    if (n > 0) at += static_cast<size_t>(n);
+    ok = n > 0 || (n < 0 && errno == EINTR);
   }
-  if (fd < 0 || ::close(fd) != 0 || at != bytes.size()) return std::unexpected("cannot write " + output);
-  return {};
+  int why = ok ? 0 : errno;
+  if (opened && ::close(fd) != 0 && ok) ok = false, why = errno;  // a full disk shows here at the latest
+  if (ok && replaces && ::rename(file.c_str(), output.c_str()) != 0) ok = false, why = errno;
+  if (ok) return {};
+  if (opened && replaces) ::unlink(file.c_str());
+  return std::unexpected("cannot write `" + output + "`: " + std::strerror(why));
 }
 
 // lld, the one of our own LLVM first: older ones cannot read our bitcode. $VERA_LD_LLD, then
@@ -605,7 +616,9 @@ std::expected<std::string, std::string> linkWithLld(std::span<const std::string>
     return std::unexpected("the linker `ld.lld` (LLVM's lld) is not on the PATH ($VERA_LD_LLD names another place)");
   TempDir dir;
   if (!dir.error.empty()) return std::unexpected(dir.error);
-  std::vector<std::string> args{"ld.lld", "-o", "linked"};  // the name decides which linker lld is
+  // The name decides which linker lld is. One thread: a few objects need no more, and with more lld waits for ever where the disk is
+  // full.
+  std::vector<std::string> args{"ld.lld", "--threads=1", "-o", "linked"};
   if (auto ok = writeObjects(objects, dir.path, args); !ok) return std::unexpected(ok.error());
   args.insert(args.end(), flags.begin(), flags.end());
   const int status = run(args, dir.path, dir.path / "link.log", lld);
@@ -613,8 +626,13 @@ std::expected<std::string, std::string> linkWithLld(std::span<const std::string>
   if (!bytes.empty()) return bytes;
   std::string command = lld;
   for (size_t i = 1; i < args.size(); ++i) command += " " + args[i];
-  return std::unexpected(
-      std::format("`{}` failed with status {}:\n{}\ncommand: {}", lld, status, slurp(dir.path / "link.log"), command));
+  std::string said = slurp(dir.path / "link.log");
+  size_t size = 0;
+  for (const std::string& object : objects) size += object.size();
+  std::error_code ec;
+  if (fs::space(dir.path, ec).available < size)  // lld gives up there without a word of it
+    said += std::format("there is hardly room in `{}` ($TMPDIR names another folder)", dir.path.parent_path().string());
+  return std::unexpected(std::format("`{}` failed with status {}:\n{}\ncommand: {}", lld, status, said, command));
 }
 
 // Which linker, and whether LTO can be used: it needs the run-time libraries as bitcode

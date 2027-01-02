@@ -2,12 +2,19 @@
 #include "helpers.h"
 
 #include <dlfcn.h>
+#include <sys/resource.h>
+
+#include <atomic>
+#include <csignal>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <thread>
 #include <unistd.h>
 
 using namespace vams;
+namespace fs = std::filesystem;
 
 static Options parse(std::vector<std::string> args, std::string_view argv0 = "vera") {
   auto o = parseArgs(args, argv0);
@@ -77,7 +84,6 @@ TEST(an_output_that_cannot_be_written_is_an_error) {
 
 // --depfile names every file that an output is made of, the shape of a kernel too, by a rule that make reads.
 TEST(a_depfile_names_what_an_output_is_made_of) {
-  namespace fs = std::filesystem;
   const fs::path dir = fs::temp_directory_path() / ("vera-ut-dep-" + std::to_string(getpid()));
   fs::create_directories(dir / "with space");
   const std::string source = dir / "m.va", inner = dir / "with space" / "inner.va", deep = dir / "deep.va",
@@ -121,6 +127,52 @@ TEST(an_input_is_never_overwritten) {
   std::filesystem::remove(source);
 }
 
+TEST(an_output_is_whole_at_any_time) {
+  const fs::path dir = fs::temp_directory_path() / ("vera \u00fc out " + std::to_string(getpid()));
+  fs::create_directories(dir);
+  const std::string path = (dir / "x y.so").string();
+  auto text = [&] {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  // Two that write the same file at once: who reads it finds the one or the other.
+  const std::string one(300000, 'a'), two(200000, 'b');
+  CHECK(writeOutput(path, one, true).has_value());
+  std::atomic<int> writing = 2;
+  auto write = [&](const std::string& bytes) {
+    for (int k = 0; k < 200; ++k) CHECK(writeOutput(path, bytes, true).has_value());
+    --writing;
+  };
+  std::thread first(write, std::cref(one)), second(write, std::cref(two));
+  size_t torn = 0;
+  while (writing != 0) {
+    const std::string now = text();
+    torn += now != one && now != two;
+  }
+  first.join(), second.join();
+  CHECK_EQ(torn, size_t(0));
+  // No room: the old one stays, nothing is left beside it, and the message says why.
+  CHECK(writeOutput(path, one, false).has_value());
+  rlimit before{};
+  getrlimit(RLIMIT_FSIZE, &before);
+  const rlimit small{100000, before.rlim_max};
+  const auto handler = signal(SIGXFSZ, SIG_IGN);
+  setrlimit(RLIMIT_FSIZE, &small);
+  const auto full = writeOutput(path, two, false);
+  setrlimit(RLIMIT_FSIZE, &before);
+  signal(SIGXFSZ, handler);
+  CHECK(!full && full.error().contains(path) && full.error().contains(std::strerror(EFBIG)));
+  CHECK(text() == one);
+  CHECK_EQ(std::distance(fs::directory_iterator(dir), fs::directory_iterator()), 1);
+  // What is no file of its own is written to, not replaced.
+  const std::string link = (dir / "link").string();
+  fs::create_symlink(path, link);
+  CHECK(writeOutput(link, two, false).has_value());
+  CHECK(fs::is_symlink(link) && text() == two);
+  CHECK(!writeOutput("/dev/full", two, false) && fs::is_character_file("/dev/full"));
+  fs::remove_all(dir);
+}
+
 TEST(a_core_library_is_asked_for_in_full) {
   auto refusal = [](std::vector<std::string> more) {
     more.insert(more.end(), {"--shared", "m.va"});
@@ -158,6 +210,7 @@ TEST(a_processor_is_named_with_its_features) {
     return targetError(o);
   };
   const std::string own = target("native").cpu;
+  CHECK_EQ(refusal(own + "," + target("native").features), std::string());  // all that this machine has and lacks
   for (const std::string& good : {std::string(), std::string("native"), own, std::string("generic")})
     CHECK_EQ(refusal(good), std::string());
   CHECK(refusal("x86_64_v3").contains("no processor `x86_64_v3`"));
@@ -293,7 +346,6 @@ endmodule
 
 // Where the run-time libraries have GCC's libraries beside them, as in a release, lld links alone.
 TEST(programs_and_libraries_need_no_c_compiler) {
-  namespace fs = std::filesystem;
   if (findLld().empty()) return;
   const fs::path dir = fs::temp_directory_path() / ("vera_nocc_" + std::to_string(getpid()));
   fs::create_directories(dir);

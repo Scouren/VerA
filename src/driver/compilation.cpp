@@ -31,16 +31,9 @@ int writeText(const Options& options, const std::string& text, std::string& out,
     out += text;
     return 0;
   }
-  if (options.coreShared) {
-    if (writeOutput(options.output, text, true)) return 0;
-  } else {
-    std::ofstream file(options.output, std::ios::binary);
-    file << text;
-    file.close();  // a full disk shows here
-    if (file) return 0;
-  }
-  err += "vera: cannot write `" + options.output + "`\n";
-  return 2;
+  const auto written = writeOutput(options.output, text, options.coreShared);
+  if (!written) err += "vera: " + written.error() + "\n";
+  return written ? 0 : 2;
 }
 
 std::string statsReport(const Compilation& c) {
@@ -185,14 +178,11 @@ int writeDependencies(const Options& options, const std::vector<const Compilatio
       s += ch == '$' ? "$$" : ch == ' ' || ch == '#' ? std::string("\\") + ch : std::string(1, ch);
     return s;
   };
-  std::ofstream file(options.depfile, std::ios::binary);
-  file << escaped(options.output) << ":";
-  for (const std::string& path : files) file << " \\\n  " << escaped(path);
-  file << "\n";
-  file.close();
-  if (file) return 0;
-  err += "vera: cannot write `" + options.depfile + "`\n";
-  return 2;
+  std::string rule = escaped(options.output) + ":";
+  for (const std::string& path : files) rule += " \\\n  " + escaped(path);
+  const auto written = writeOutput(options.depfile, rule + "\n", false);
+  if (!written) err += "vera: " + written.error() + "\n";
+  return written ? 0 : 2;
 }
 
 namespace {

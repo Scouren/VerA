@@ -1145,7 +1145,7 @@ TEST(a_core_library_stands_alone) {
     end endmodule)";
   Core d("whole", source, "", {"--values"});  // as a simulator makes it from the texts
   if (!d.at) return;
-  const fs::path dir = fs::temp_directory_path() / ("vera-ut-core-shared-" + std::to_string(getpid()));
+  const fs::path dir = fs::temp_directory_path() / ("vera \u00fc core " + std::to_string(getpid()));
   fs::create_directories(dir);
   const std::string model = (dir / "m.va").string(), library = (dir / "m.so").string();
   std::ofstream(model) << kPrelude << source;

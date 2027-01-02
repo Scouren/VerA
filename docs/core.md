@@ -26,6 +26,8 @@ One run, one file, and nothing on the machine but VerA: its own LLVM compiles th
 * **The processor is always named.** A library is kept and opened on other machines, so without `--target-cpu` there is none: an error says so. The name is one of LLVM's (`x86-64-v3`, `znver4`,
   `neoverse-n1`), and features may follow, each with its sign: `x86-64-v3,+avx512f,-fma`. `native` is the processor VerA runs on, with all it has. The library does not ask which processor opens
   it: one that lacks an instruction stops at it (`SIGILL`), so name one that all your machines have.
+* **The file is whole at any time.** It is written beside its place and renamed: of two runs that make the same file at once one wins, a program that has the old one open keeps it, and where the
+  disk is full the old one stays and the message says why. The link uses the folder for temporary files (`$TMPDIR`).
 * **What the processor lacks is refused** (`VA0903`), by name: a model with an exponential needs `fma`, which plain `x86-64` does not have. So is a processor or a feature that
   VerA's LLVM does not know, `x86_64_v3` for instance: that is Zig's spelling.
 * **The arithmetic is the text's.** It allows no contraction of `a * b + c` and no other freedom, so the library has the numbers that any LLVM makes of the text, to the last bit.

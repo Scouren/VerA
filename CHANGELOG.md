@@ -12,6 +12,8 @@
   releases too. What the program printed was right, and so was the dump of `vera --run`.
 - A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
+- A compiled program could let a flip-flop that is a primitive (a cell of a library) take the data of behind the clock edge: beside clocked registers with `<= #1` and others without, where something
+  waits for the data and the reset comes from a register. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
 - In a mixed-signal design a crossing could happen twice, where the digital half answers it with something that changes how the voltage goes on (another capacitance, another current, one a thousand times smaller): `vera --run`
   and programs, in releases too.

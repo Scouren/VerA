@@ -846,6 +846,7 @@ struct Kernel : elab::ExprEval {
     std::vector<uint8_t> apart;        // per group: some of its processes are in no component
     bool queued = false;               // the Cycle event is in the queue
     bool due = false;                  // ... or is about to be (Kernel::queueCycle)
+    bool hasTurn = false;              // ... or has just been taken out of it, and is carried out
     // `q <= #d`: a cycle is done at once if nothing happens until d has passed: nobody can tell. Else it waits.
     uint64_t delay = 0;                  // Plan::reach
     bool mayEarly = false;               // nobody waits for what is written

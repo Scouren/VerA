@@ -1,0 +1,3 @@
+200 good 0 bad, 201 changes of the data
+--- diagnostics ---
+$finish in digital_udp_delayed_neighbour at time 3248 (time unit 1ns)

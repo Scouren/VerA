@@ -504,7 +504,8 @@ void Kernel::settleForReaders() {
 
 // The groups of a component that has left have run on vals after all, and what they have written with `<=` stands at the end
 // of the queue, from `first` on. It gets the place of the cycle that it is instead of: ahead of what others have scheduled
-// behind that. (A clock of the design's own is among it, and who it wakes comes before who they wake.)
+// behind that. (A clock of the design's own is among it, and who it wakes comes before who they wake.) Where the cycle has its turn
+// just now, it goes before all that is left of the region: what others write there may wake a process that reads it.
 void Kernel::takeCyclePlace(uint32_t first) {
   EventQueue<Event>::List &later = sched.list(now, sim::Region::Nba), &due = sched.list(now);
   const uint32_t n = later.size - first;
@@ -514,8 +515,10 @@ void Kernel::takeCyclePlace(uint32_t first) {
   };
   if (Event* const at = std::find_if(later.items + later.head, later.items + first, isIt); at != later.items + first)
     return void(std::rotate(at, later.items + first, later.items + later.size));
-  const uint32_t at = static_cast<uint32_t>(std::find_if(due.items + due.head, due.items + due.size, isIt) - due.items);
-  if (at == due.size) return;  // (it has no event, or is for a later time)
+  const uint32_t at =
+      cycle.hasTurn ? due.head
+                    : static_cast<uint32_t>(std::find_if(due.items + due.head, due.items + due.size, isIt) - due.items);
+  if (at == due.size) return;  // (it has no event, or is for a later time; or nothing is left)
   for (uint32_t i = first; i < first + n; ++i) due.push() = later.items[i];
   std::rotate(due.items + at, due.items + due.size - n, due.items + due.size);
   later.size = first;

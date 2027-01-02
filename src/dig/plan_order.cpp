@@ -582,6 +582,51 @@ void Planner::groups() {
   std::vector<std::pair<uint32_t, Plan::Sense>> all;
   std::vector<uint32_t> turn(members.size());
   for (uint32_t g = 0; g < turn.size(); ++g) turn[g] = g;
+  const auto batchesOf = [&](uint32_t g) {
+    std::vector<std::vector<uint32_t>> batches;
+    for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
+    batches.insert(batches.end(), members[g].begin(), members[g].end());
+    if (g < turn1.size())
+      for (uint32_t m : turn1[g]) batches.push_back({m});
+    if (g < say.size())
+      for (uint32_t m : say[g]) batches.push_back({m});
+    return batches;
+  };
+  // The kernels wake the groups of the design's own clocks by their numbers, the event queue as the clocks change
+  // (Kernel::fire): registers as they are written, then the logic as it is swept. So that is the order of the numbers,
+  // behind the groups that others wake. (Of a group with several clocks of that kind the first one counts.)
+  std::vector<uint32_t> swept(k.objects.size(), kNone32);
+  for (uint32_t u = static_cast<uint32_t>(p.units.size()); u-- > 0;)
+    if (const Plan::Unit& un = p.units[u]; un.id != kNone32) {
+      if (un.proc)
+        for (const Write& w : bodies[un.id].writes) swept[w.to.obj] = u;
+      else
+        for (const Bits& w : assignWrites[un.id]) swept[w.obj] = u;
+    }
+  // Who writes a divider may be woken by another one itself: each pass settles one stage more, and there are no more stages than groups.
+  std::vector<uint32_t> was;
+  for (size_t stages = 0; stages < members.size() && was != turn; ++stages) {
+    was = turn;
+    std::vector<uint32_t> written(k.objects.size(), kNone32);
+    uint32_t place = 0;
+    for (uint32_t g : turn)
+      for (const std::vector<uint32_t>& ms : batchesOf(g))
+        for (uint32_t m : ms) {
+          for (const Write& w : bodies[m].writes) written[w.to.obj] = std::min(written[w.to.obj], place);
+          ++place;
+        }
+    std::vector<std::pair<uint32_t, uint32_t>> when(turn.size());  // 0: others wake it; 1, its writer; 2, its unit
+    for (uint32_t g = 0; g < when.size(); ++g) {
+      std::pair<uint32_t, uint32_t> first{3, 0};
+      for (const auto& [o, e] : lists[g]->first)
+        if (written[o] != kNone32)
+          first = std::min(first, {1, written[o]});
+        else if (swept[o] != kNone32)
+          first = std::min(first, {2, swept[o]});
+      if (first.first != 3) when[g] = first;
+    }
+    std::ranges::stable_sort(turn, {}, [&](uint32_t g) { return when[g]; });
+  }
   if (turn.size() > 32)  // those that only clocks of the design's own wake come last (Plan::bitOf)
     std::stable_partition(turn.begin(), turn.end(), [&](uint32_t g) {
       return std::ranges::any_of(lists[g]->first, [&](const auto& s) { return !byPlan[s.first]; });
@@ -590,13 +635,7 @@ void Planner::groups() {
     const uint32_t g = turn[at];
     Plan::Group gr;
     gr.delay = lists[g]->second;
-    std::vector<std::vector<uint32_t>> batches;
-    for (uint32_t m : alone[*lists[g]]) batches.push_back({m});
-    batches.insert(batches.end(), members[g].begin(), members[g].end());
-    if (g < turn1.size())
-      for (uint32_t m : turn1[g]) batches.push_back({m});
-    if (g < say.size())
-      for (uint32_t m : say[g]) batches.push_back({m});
+    const std::vector<std::vector<uint32_t>> batches = batchesOf(g);
     size_t lone = alone[*lists[g]].size();
     for (const std::vector<uint32_t>& ms : batches) {
       gr.batches.push_back(

@@ -24,9 +24,9 @@ On Linux, x86-64 or 64-bit ARM, glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fe
 
 installs the latest release below your home directory, with the LLVM it needs. Or take a package from the [releases](https://github.com/Scouren/VerA/releases):
 
-    sudo apt install ./vera_0.30.2-1_amd64.deb            # Debian, Ubuntu, Mint
-    sudo dnf install ./vera-0.30.2-1.x86_64.rpm           # Fedora
-    sudo pacman -U ./vera-0.30.2-1-x86_64.pkg.tar.zst     # Arch
+    sudo apt install ./vera_0.30.3-1_amd64.deb            # Debian, Ubuntu, Mint
+    sudo dnf install ./vera-0.30.3-1.x86_64.rpm           # Fedora
+    sudo pacman -U ./vera-0.30.3-1-x86_64.pkg.tar.zst     # Arch
 
 With Nix, `nix profile add github:Scouren/VerA` builds and installs it. A C compiler (`cc`, with the C++ library) links the programs and libraries that VerA makes;
 `vera --run`, `--emit=core`, `--emit=rtlil` and `--emit=lib` do without.

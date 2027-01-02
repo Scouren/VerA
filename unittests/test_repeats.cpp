@@ -1,5 +1,6 @@
-// Which words freezeRepeats (src/backend/repeats.cpp) keeps from LLVM's InstCombine, which does not come back from some of them: counted, so that a
-// failure is a number and no endless run. tests/run/digital_repeated_parts.v compiles and runs such words.
+// What src/backend/repeats.cpp keeps from LLVM's InstCombine: words that it does not come back from (freezeRepeats) and deep logic of single bits that
+// it takes long for (freezeDeepBits). Counted, so that a failure is a number and no long run. tests/run/digital_repeated_parts.v compiles and
+// runs such words.
 #include <format>
 #include <functional>
 #include <string>
@@ -84,5 +85,33 @@ TEST(words_with_one_byte_in_several_places_are_frozen_where_they_meet_themselves
     CHECK_EQ(be::invalidity(x.mod, c.what), std::string());
     if (frozen != c.frozen)
       ut::fail(__FILE__, __LINE__, std::format("{}: {} frozen, not {}", c.what, frozen, c.frozen));
+  }
+}
+
+TEST(deep_logic_of_single_bits_is_frozen_where_much_logic_reads_it) {
+  CodegenOptions options;
+  auto target = resolveTarget(options);
+  if (!target) return ut::fail(__FILE__, __LINE__, target.error());
+  // A carry through 12 places, each read by the next one and by others, which are logic or stores (the last
+  // one has no next); of bits, or of whole words.
+  struct Case {
+    unsigned width, logic, stores, frozen;
+  };
+  for (const auto& [width, logic, stores, frozen] : {Case{1, 2, 0, 3}, {1, 1, 0, 0}, {1, 0, 2, 0}, {8, 2, 0, 0}}) {
+    be::Unit x(options, *target);
+    LLVMTypeRef t = LLVMIntTypeInContext(x.c, width), params[] = {t, t, x.ptr};
+    LLVMValueRef f = LLVMAddFunction(x.mod, "f", LLVMFunctionType(t, params, 3, 0));
+    LLVMPositionBuilderAtEnd(x.b, LLVMAppendBasicBlockInContext(x.c, f, ""));
+    LLVMValueRef carry = LLVMGetParam(f, 0);
+    for (unsigned k = 0; k < 12; ++k) {
+      carry =
+          k % 2 ? LLVMBuildAnd(x.b, carry, LLVMGetParam(f, 1), "") : LLVMBuildOr(x.b, carry, LLVMGetParam(f, 1), "");
+      for (unsigned r = 0; r < logic; ++r)
+        LLVMBuildStore(x.b, LLVMBuildXor(x.b, carry, LLVMGetParam(f, r), ""), LLVMGetParam(f, 2));
+      for (unsigned r = 0; r < stores; ++r) LLVMBuildStore(x.b, carry, LLVMGetParam(f, 2));
+    }
+    LLVMBuildRet(x.b, carry);
+    CHECK_EQ(be::freezeDeepBits(x.mod), size_t(frozen));
+    CHECK_EQ(be::invalidity(x.mod, "frozen bits"), std::string());
   }
 }

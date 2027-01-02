@@ -93,6 +93,7 @@
 
 - `vera --emit=exe` did not come back from some designs that have one byte or half-word in several places of a word and combine it with itself shifted, as in
   `((w << 20) ^ w) >> 27` with `w = {b, b, b, b}`, with `b | b << 8 | ...`, or with bytes that a loop writes. In releases too: a loop without end in LLVM 22 and 23, which no longer sees such words.
+- Designs with much logic of single bits, as array multipliers and netlists of cells, compile in four fifths of the instructions.
 - Designs with a value change dump compile faster, and many of their programs run faster: what the dump looks at is compiled once for equal instances, and a net is computed once, not again for
   every other net that hangs on it. 40 instances of a block of 60 lines and a net that is one of theirs, chosen at run time (`q[sel]`): 5 s for 85, and the program executes half the
   instructions. A mesh of 16 routers takes a quarter of what it took to compile.

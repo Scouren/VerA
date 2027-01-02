@@ -436,6 +436,11 @@ constexpr bool loopsOnRepeats(unsigned major) {
 }
 // Keeps such words of `mod` from it, as the first passes (sroa, early-cse) leave them. Returns how many there were.
 size_t freezeRepeats(LLVMModuleRef mod);
+// A `freeze` in logic of single bits, from the third level on, where three or more others of that logic read it. For each `and` and `or` of bits
+// InstCombine asks whether one side says something about the other (isImpliedCondition), and looks for that through six levels of such logic on
+// both, once for every reader. Behind foldBits, which has to see that logic whole. With two readers, or with readers of other kinds (branches,
+// selects), it saves more and costs some programs up to 2.6 % of a cycle. Returns how many.
+size_t freezeDeepBits(LLVMModuleRef mod);
 
 // Whether an opcode is a branch. Up to 22 there is one opcode, 2 (LLVMBr in the headers of the time); LLVM 23 has
 // an unconditional and a conditional one, 70 and 71, and the old name is gone from its headers. How many

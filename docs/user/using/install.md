@@ -7,8 +7,8 @@ models, to run them (`vera --run`), and to write `--emit=core`, `--emit=rtlil`
 and `--emit=lib`.
 
 Programs and shared libraries (`--emit=exe`, `--emit=shared`, `--emit=osdi`)
-are linked by the system's C compiler: `cc`, with the C++ library. On Debian
-and Ubuntu that is the package `g++`, on Fedora `gcc-c++`, on Arch `gcc`.
+are linked by the system's C compiler, `cc`: the package `gcc` on Debian,
+Ubuntu, Fedora and Arch, or `clang`. A C++ compiler is not needed.
 
 On Windows, use WSL2; on macOS, a Linux container or virtual machine.
 

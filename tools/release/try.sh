@@ -3,9 +3,9 @@
 set -eu
 cpu=$(uname -m)
 if command -v apt-get > /dev/null; then
-  apt-get update -qq && apt-get install -y -qq "$1"/vera_*.deb g++ > /dev/null
+  apt-get update -qq && apt-get install -y -qq "$1"/vera_*.deb gcc > /dev/null
 elif command -v dnf > /dev/null; then
-  dnf install -y -q "$1"/vera-*."$cpu".rpm gcc-c++ > /dev/null
+  dnf install -y -q "$1"/vera-*."$cpu".rpm gcc > /dev/null
 else
   pacman -Sy --noconfirm --needed gcc > /dev/null && pacman -U --noconfirm "$1"/vera-*-"$cpu".pkg.tar.zst > /dev/null
 fi

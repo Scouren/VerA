@@ -121,7 +121,7 @@ class MultiArray {
   void regrow(uint32_t newCap) {
     size_t total = columnOffset(kColumns, newCap);
     unsigned char* block = static_cast<unsigned char*>(std::malloc(total ? total : 16));
-    if (!block) outOfMemory();
+    if (!block) allocationFailed();
     for (size_t i = 0; i < kColumns; ++i) {
       unsigned char* c = block + columnOffset(i, newCap);
       if (size_) std::memcpy(c, cols_[i], kSizes[i] * size_);

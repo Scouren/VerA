@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <new>
 #include <source_location>
 #include <span>
 #include <type_traits>
@@ -32,6 +33,12 @@ constexpr uint32_t kNone32 = 0xFFFFFFFFu;
   std::fflush(stdout);
   std::fputs("vera: out of memory\n", stderr);
   std::_Exit(2);
+}
+// What `operator new` does where there is no memory, for who calls malloc: the handler that the program has set (vera and what it
+// compiles have set outOfMemory), and where there is none, in a library, an exception.
+[[noreturn]] inline void allocationFailed() {
+  if (const std::new_handler handler = std::get_new_handler()) handler();
+  throw std::bad_alloc();
 }
 
 // An assertion that works in both worlds: during constant evaluation a failure is a

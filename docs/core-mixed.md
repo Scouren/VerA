@@ -33,7 +33,8 @@ It is called at an accepted point, never for a refused step, and never on the la
 * **The same time again** is always allowed. While a time step stands still it goes on. When it is over, an `in` that is another one runs it once more; with the same `in` nothing happens.
 * **FINISH, STOP**: `$finish` or `$stop` has run. Every further call answers the same, and `next` is infinity.
 * **FAILED**: an error of the design at run time, or a fault of the caller: a `time` later than `next`, or earlier than that of the last call. Then nothing digital is run and the text says which it was. Such an instance can
-  only be closed.
+  only be closed. So with **no memory** left: the call says it in its text, for which it needs none, and `close` gives everything back. No exception leaves the three entries. It has to come through the code of the
+  text for that, by the unwinder's tables (`.eh_frame`) that every LLVM writes for it and a linker joins. Code that a JIT compiler puts into memory the library finds no tables of: there the end of memory is the end of the program.
 * **Text.** Nothing is printed. `text` has what `$display` and its kin print as records until the next call: a kind, a length (both 32 bits, at any address), the bytes. The kind `TOLD` is a warning or an error of the run, or what `$finish` says.
 * **Threads**: different instances from any threads at once; one from one at a time, not always the same. A recursion deeper than the caller's stack allows ends with FAILED, not with a crash.
 * **Races.** Where the source leaves an order open (IEEE 1364-2005 11.4.2), the order can be another one than that of `vera --run`, for here somebody outside may write into the design.

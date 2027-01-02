@@ -409,7 +409,8 @@ static void sameInPieces(Core& d) {
       std::vector<std::vector<std::vector<double>>> results;
       uint32_t flags[2] = {0, 0};
       for (const size_t piece : {size_t(1), size_t(7)}) {  // 7: four and three; the last: two
-        std::vector<std::vector<double>> to(std::max<size_t>(d.at->linearize_count, u), std::vector<double>(n, -7.0));
+        std::vector<std::vector<double>> to(std::max({size_t(d.at->linearize_count), u, states}),
+                                            std::vector<double>(n, -7.0));
         std::vector<const double*> from, iterate;
         std::vector<double*> out;
         for (const auto& c : what[2] == 'm' ? points : in) from.push_back(c.data());
@@ -449,6 +450,22 @@ TEST(a_core_device_evaluates_four_elements_as_one_alone) {
   if (!d.at) return;
   CHECK(d.at->state_count != 0 && d.at->limits != 0);
   for (const double mode : {0.0, 1.0}) d.set("mode", mode), d.finish(), sameInPieces(d);
+}
+
+// An array that is kept from point to point, at an index that each of four elements has for itself, and outside of it too. The text has no
+// `llvm.masked.gather`: LLVM 22 and 23 write its alignment in two ways, and neither takes the other's.
+TEST(a_core_device_keeps_an_array_by_a_computed_number) {
+  Core d("shelf",
+         R"(module shelf(a, c); inout a, c; electrical a, c; real m[0:3]; integer k;
+    analog begin
+      k = V(a, c) * 4.0;
+      if (V(a, c) > 0.25) m[k] = m[k] + V(a, c);
+      I(a, c) <+ (1.0 + m[k]) * V(a, c);
+    end endmodule)");
+  if (!d.at) return;
+  CHECK(!d.modelText.contains("llvm.masked."));
+  CHECK_EQ(d.at->state_count, 4u);
+  sameInPieces(d);
 }
 
 // A program in the card, as a source that is an expression has it: every element takes the same way through the loop and through the

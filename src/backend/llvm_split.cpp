@@ -17,8 +17,8 @@
 // definition, so the slot holds what the SSA value would: the order of evaluation and the
 // result are unchanged, and the cut works the same at any optimisation level.
 //
-// Not moved: phis, allocas (they stay in the entry block), the terminator. A part never
-// spans two blocks.
+// Not moved: phis, allocas (they stay in the entry block), the terminator, and addresses at a
+// fixed distance from an argument, which a part computes itself. A part never spans two blocks.
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -91,8 +91,39 @@ struct Splitter {
     return outs;
   }
 
+  // At a fixed distance from an argument or a variable of F. A kernel has one for every variable of its state, all in its
+  // first block: each part computes those that it reads, else they would all go through the frame.
+  static bool fixedAddress(LLVMValueRef v) {
+    if (!LLVMIsAGetElementPtrInst(v)) return false;
+    LLVMValueRef base = LLVMGetOperand(v, 0);
+    if (!LLVMIsAArgument(base) && !LLVMIsAAllocaInst(base)) return false;
+    for (int k = 1, n = LLVMGetNumOperands(v); k < n; ++k)
+      if (!LLVMIsAConstantInt(LLVMGetOperand(v, static_cast<unsigned>(k)))) return false;
+    return true;
+  }
+  // The fixed addresses that the run reads, again in front of it, to move along.
+  void addressesAgain(std::vector<LLVMValueRef>& run) {
+    std::unordered_map<LLVMValueRef, LLVMValueRef> again;
+    std::vector<LLVMValueRef> copies;
+    LLVMPositionBuilderBefore(x.b, run.front());
+    for (LLVMValueRef inst : run)
+      for (int k = 0, n = LLVMGetNumOperands(inst); k < n; ++k) {
+        LLVMValueRef v = LLVMGetOperand(inst, static_cast<unsigned>(k));
+        if (!v || !fixedAddress(v)) continue;
+        LLVMValueRef& copy = again[v];
+        if (!copy) {
+          copy = LLVMInstructionClone(v);
+          LLVMInsertIntoBuilder(x.b, copy);
+          copies.push_back(copy);
+        }
+        LLVMSetOperand(inst, static_cast<unsigned>(k), copy);
+      }
+    run.insert(run.begin(), copies.begin(), copies.end());
+  }
+
   // Moves the instructions run[0..n) of one block into a new part.
-  void cut(const std::vector<LLVMValueRef>& run, std::unordered_set<LLVMValueRef>& storedHere) {
+  void cut(std::vector<LLVMValueRef> run, std::unordered_set<LLVMValueRef>& storedHere) {
+    addressesAgain(run);
     const std::unordered_set<LLVMValueRef> inRun(run.begin(), run.end());
     const std::vector<LLVMValueRef> ins = inputsOf(run, inRun), outs = outputsOf(run, inRun);
     LLVMValueRef after = LLVMGetNextInstruction(run.back());
@@ -194,11 +225,12 @@ struct Splitter {
           if (!runs.back().empty()) runs.emplace_back();
           continue;
         }
+        if (fixedAddress(i)) continue;  // (addressesAgain)
         runs.back().push_back(i);
         if (runs.back().size() >= chunk) runs.emplace_back();
       }
       for (auto& r : runs)
-        if (r.size() >= chunk / 4 && r.size() >= 64) cut(r, storedHere);
+        if (r.size() >= chunk / 4 && r.size() >= 64) cut(std::move(r), storedHere);
     }
     // The frame's real size: on the stack, or (a large one: thousands of vector values of
     // a flattened batch kernel) from the heap, freed at every return.

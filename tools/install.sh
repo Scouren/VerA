@@ -11,8 +11,7 @@
 #   VERA_BIN       default ~/.local/bin
 #   VERA_RELEASES  where the releases are (default: GitHub's)
 #
-# Needs sh, curl, tar and sha256sum. A C compiler (`cc`) links the programs that vera makes (--emit=exe); `vera --run` and the other outputs,
-# libraries for simulators among them, do without.
+# Needs sh, curl, tar and sha256sum. What it installs needs no C compiler.
 set -eu
 repository=https://github.com/Scouren/VerA
 VERA_RELEASES=${VERA_RELEASES:-$repository/releases/download}
@@ -54,5 +53,4 @@ rm -rf "${VERA_HOME:?}/$version"
 mv "$scratch/vera-$version" "$VERA_HOME/$version"
 for program in vera vera-osdi-host; do ln -sf "$VERA_HOME/$version/bin/$program" "$VERA_BIN/$program"; done
 echo "vera install: $("$VERA_BIN/vera" --version | head -1) is $VERA_BIN/vera"
-command -v cc > /dev/null || echo "vera install: no C compiler found: install the package gcc or clang to compile designs to programs (--emit=exe; all else works without)"
 case ":$PATH:" in *":$VERA_BIN:"*) ;; *) echo "vera install: add $VERA_BIN to PATH" ;; esac

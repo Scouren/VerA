@@ -1,11 +1,10 @@
 // The last step: objects in memory -> a file on disk. A static library is an `ar` archive,
-// written here; executables are linked by the system C compiler driver, which knows the
-// platform's start-up files and library paths (the same division of labour as rustc and
-// clang), with lld when it is installed (about half the time of GNU ld) and the driver's own
-// linker when not. So are shared libraries, but where a release has brought what the driver
-// would add: then lld links them alone (withoutDriver). Executables also link libvamsrt.a, the runtime that
-// provides `main` (runtime/vams_main.c); OSDI libraries link libvamsosdi.a, the OSDI
-// callbacks (runtime/vams_osdi.c).
+// written here; programs and shared libraries are linked by lld alone where all is there that
+// it needs, as in a release (withoutDriver), else by the system C compiler driver, which knows
+// the platform's start-up files and library paths, with lld when it is installed (about half
+// the time of GNU ld) and the driver's own linker when not. Executables also link libvamsrt.a,
+// the runtime that provides `main` (runtime/vams_main.c); OSDI libraries link libvamsosdi.a,
+// the OSDI callbacks (runtime/vams_osdi.c).
 //
 // Link-time optimisation: an object that is ThinLTO bitcode (llvm_compile.cpp: a module that
 // calls the run-time library) is linked by lld with the bitcode build of the run-time
@@ -307,28 +306,29 @@ std::vector<std::string> libraryCxx(const CodegenOptions& options) {
   return {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"};
 }
 
-// Makes `plan` of a library one for lld alone, if all is there that the C compiler would add: an lld, and beside the
-// run-time libraries GCC's own, of the version that compiled them, as a release has them (tools/release/stage.sh).
-// crtbeginS.o destroys the library's static objects at dlclose; without it they are left to exit(), when their code is
-// gone. The C library is the system's, which this process has loaded: the output names it, and the loader for
-// thread-local storage, as far as it uses them. A driver that the user names (--linker) is taken at their word.
-bool withoutDriver(LinkPlan& plan, const CodegenOptions& options, const TargetInfo& target) {
+// Makes `plan` one for lld alone, if all is there that the C compiler would add: an lld, and beside the run-time libraries
+// runtime/vams_start.c and GCC's own, of the version that compiled them, as a release has them (tools/release/stage.sh).
+// The C library is the system's, which this process has loaded: the output names it, and the loader for thread-local
+// storage, as far as it uses them. A driver that the user names (--linker) is taken at their word.
+bool withoutDriver(LinkPlan& plan, bool shared, const CodegenOptions& options, const TargetInfo& target) {
   if (options.linker != CodegenOptions().linker || !options.services || options.services->lld.empty()) return false;
   const fs::path own = runtimeDir(options);
   std::error_code ec;
-  for (const char* file : {"crtbeginS.o", "crtendS.o", "libstdc++.a", "libgcc.a", "libgcc_eh.a"})
+  for (const char* file : {"libvamsstart.a", "libstdc++.a", "libgcc.a", "libgcc_eh.a"})
     if (!fs::exists(own / file, ec)) return false;
   const std::vector<std::string> c = loadedLibraries({"libc.so", "libm.so"}), loader = loadedLibraries({"ld-linux"});
-  if (c.size() != 2) return false;
+  if (c.size() != 2 || loader.size() != 1) return false;
   plan.driver = false;
-  plan.before.insert(plan.before.end(), {"--eh-frame-hdr", "--gc-sections", "-z", "defs"});
+  plan.before = {"--eh-frame-hdr", "--gc-sections", "-z", "defs"};
+  if (shared)
+    plan.before.insert(plan.before.end(), {"-shared", "--entry=0"});  // no _start, or it would stay and want main
+  else
+    plan.before.insert(plan.before.end(), {"-pie", "--dynamic-linker", loader[0]});
   if (target.triple.starts_with("aarch64")) plan.before.push_back("--fix-cortex-a53-843419");  // as Ubuntu's GCC does
-  plan.before.push_back((own / "crtbeginS.o").string());
+  plan.before.insert(plan.before.end(), {"--whole-archive", (own / "libvamsstart.a").string(), "--no-whole-archive"});
   for (const char* library : {"libstdc++.a", "libgcc.a", "libgcc_eh.a"}) plan.after.push_back((own / library).string());
-  plan.after.insert(plan.after.end(), {"--exclude-libs", "libstdc++.a:libgcc.a:libgcc_eh.a", "--as-needed"});
-  plan.after.insert(plan.after.end(), c.begin(), c.end());
-  plan.after.insert(plan.after.end(), loader.begin(), loader.end());
-  plan.after.push_back((own / "crtendS.o").string());
+  plan.after.insert(plan.after.end(),
+                    {"--exclude-libs=libstdc++.a:libgcc.a:libgcc_eh.a", "--as-needed", c[0], c[1], loader[0]});
   return true;
 }
 
@@ -362,6 +362,27 @@ void programCxx(LinkPlan& plan, const CodegenOptions& options) {
   (void)options;
 #endif
   plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-lstdc++", "-Wl,--pop-state"});
+}
+
+// The rest of `plan`, beside its run-time libraries: what every program or library of C++ is linked with, and `flags`, as
+// the linker takes them.
+void addSystem(LinkPlan& plan, bool shared, const std::vector<std::string>& flags, const CodegenOptions& options,
+               const TargetInfo& target) {
+  if (!withoutDriver(plan, shared, options, target)) {
+    if (shared) {
+      plan.before.push_back("-shared");
+      plan.after = libraryCxx(options);
+    } else {
+      programCxx(plan, options);
+      plan.after.insert(plan.after.end(), {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});  // dlopen
+    }
+#ifdef VAMS_SANITIZE_LINK
+    plan.after.push_back(
+        "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
+#endif
+    plan.after.push_back("-lm");
+  }
+  for (const std::string& flag : flags) plan.before.push_back(plan.driver ? "-Wl," + flag : flag);
 }
 
 namespace {
@@ -652,7 +673,6 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
         std::format("`{}` failed with status {}:\n{}", args[0], status, slurp(dir.path / "link.log")));
   }
   LinkPlan plan;
-  if (kind == EmitKind::SharedLib || kind == EmitKind::Osdi) plan.before.push_back("-shared");
   // An executable links the runtime that provides main; an OSDI library links the OSDI
   // callbacks (runtime/vams_osdi.c). Both are static libraries next to the compiler.
   // Executables and shared libraries also link libvamssim.a, the run-time library that
@@ -673,24 +693,9 @@ std::expected<void, std::string> linkOutput(EmitKind kind, std::span<const std::
       objects, [](const std::string& object) { return object.contains("vd_") || object.contains("vams_dig"); });
   if (kind != EmitKind::Osdi && digital) plan.libraries.push_back("libvamsdig.a");
   plan.libraries.push_back("libvamssim.a");
-  if (kind == EmitKind::Executable) {
-    programCxx(plan, options);
-    plan.after.insert(plan.after.end(),
-                      {"-Wl,--push-state,--as-needed", "-ldl", "-Wl,--pop-state"});  // --device=lib|osdi: dlopen
-  } else if (!withoutDriver(plan, options, target)) {
-    plan.after = libraryCxx(options);
-  }
-  if (kind == EmitKind::Osdi) {  // the run-time libraries stay hidden: OSDI's symbols only
-    const std::string hide = "--exclude-libs=libvamssim.a:libvamsdev.a";
-    plan.before.push_back(plan.driver ? "-Wl," + hide : hide);
-  }
-  if (plan.driver) {
-#ifdef VAMS_SANITIZE_LINK
-    plan.after.push_back(
-        "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
-#endif
-    plan.after.push_back("-lm");
-  }
+  std::vector<std::string> flags;  // the run-time libraries stay hidden in an OSDI library: OSDI's symbols only
+  if (kind == EmitKind::Osdi) flags.push_back("--exclude-libs=libvamssim.a:libvamsdev.a");
+  addSystem(plan, kind != EmitKind::Executable, flags, options, target);
   return link(plan, objects, output, options, target);
 }
 
@@ -702,13 +707,8 @@ std::expected<void, std::string> linkDigitalProgram(std::span<const std::string>
   LinkPlan plan;
   plan.libraries = {"libvamsdig.a", "libvamssim.a"};
   if (vpi) plan.libraries.insert(plan.libraries.begin(), "libvamsvpi.a");
-  programCxx(plan, options);
-  if (vpi) plan.after.insert(plan.after.end(), {"-Wl,--export-dynamic-symbol=vpi_*", "-ldl"});
-  plan.after.push_back("-lm");
-#ifdef VAMS_SANITIZE_LINK
-  plan.after.push_back(
-      "-fsanitize=address,undefined");  // the runtime's C++ was built with them (./check.sh --sanitize)
-#endif
+  addSystem(plan, false, vpi ? std::vector<std::string>{"--export-dynamic-symbol=vpi_*"} : std::vector<std::string>{},
+            options, target);
   return link(plan, objects, output, options, target);
 }
 }  // namespace be

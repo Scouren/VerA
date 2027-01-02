@@ -6,9 +6,8 @@ check it, run it in a testbench, compile it, and read a diagnostic.
 
 ## Installing
 
-You need `vera`, and for the programs that it compiles a C compiler (`cc`).
-[Installing](../using/install.md) has the details; the short version, from a
-checkout:
+You need `vera`. [Installing](../using/install.md) has the details; the short
+version, from a checkout:
 
 ```sh
 cmake -S . -B build -G Ninja && cmake --build build

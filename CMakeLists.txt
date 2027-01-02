@@ -342,6 +342,11 @@ target_compile_definitions(vamsrt PRIVATE _POSIX_C_SOURCE=200809L)
 # (Of the one file that uses it: the objects of the others are the same in every build directory, and a compile cache can share them.)
 set_property(SOURCE src/backend/link.cpp APPEND PROPERTY COMPILE_DEFINITIONS VAMS_RUNTIME_DIR="${VAMS_RUNTIME_DIR}")
 add_dependencies(vams vamsrt)
+# What lld needs to link programs and libraries without a C compiler, beside GCC's libraries (tools/release/stage.sh).
+add_library(vamsstart STATIC runtime/vams_start.c)
+set_target_properties(vamsstart PROPERTIES C_STANDARD 11 ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR} POSITION_INDEPENDENT_CODE ON)
+target_compile_options(vamsstart PRIVATE -Wno-pedantic)   # a function pointer as void (*)(void*)
+add_dependencies(vams vamsstart)
 # The testbench of an executable built from a source with `//!` lines (C++: the reference
 # runner of vamssim over the compiled model).
 add_library(vamstb STATIC runtime/vams_tb.cpp runtime/vams_tb_lib.cpp)
@@ -533,7 +538,7 @@ endforeach()
 
 # --- installation: `cmake --install` (configured with -DVAMS_INSTALL=ON); the packages of a release: tools/release/ ------
 install(TARGETS vera vera-osdi-host RUNTIME)
-install(TARGETS vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera)
+install(TARGETS vamsrt vamsstart vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera)
 if(VAMS_LTO_READY)
   install(DIRECTORY ${VAMS_LTO_DIR} DESTINATION ${CMAKE_INSTALL_LIBDIR}/vera PATTERN "*.bc*" EXCLUDE PATTERN "*.tmp" EXCLUDE)
 endif()

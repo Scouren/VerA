@@ -1,7 +1,6 @@
 #!/bin/sh
 # Builds what a release ships, for this machine's processor: a folder with bin/, lib/vera/ and share/ that runs wherever it lies, on any
-# Linux with glibc 2.35 or later. LLVM and lld are in it, and what lld needs to link the libraries that vera makes; programs (--emit=exe) are
-# linked by the `cc` of the machine it runs on.
+# Linux with glibc 2.35 or later. LLVM and lld are in it, and what lld needs to link the programs and libraries that vera makes.
 #
 #   docker run --rm -v "$PWD:/vera:ro" -v "$PWD/out:/out" -e VERA_COMMIT=$(git rev-parse --short=8 HEAD) ubuntu:22.04 sh /vera/tools/release/stage.sh
 #
@@ -25,14 +24,14 @@ cmake -S /vera -B /build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=
   -DVAMS_INSTALL=ON -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=lib -DVAMS_COMMIT="${VERA_COMMIT:-unknown}" \
   -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc -Wl,--exclude-libs,libstdc++.a:libgcc.a:libgcc_eh.a" \
   -DCMAKE_BUILD_RPATH_USE_ORIGIN=ON -DCMAKE_INSTALL_RPATH='$ORIGIN/../lib/vera/llvm/lib'
-cmake --build /build --target vera vera-osdi-host vamsrt vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev vamscore
+cmake --build /build --target vera vera-osdi-host vamsrt vamsstart vamssim vamsdig vamsvpi vamstb vamsosdi vamsdev vamscore
 DESTDIR=/stage cmake --install /build > /dev/null
 mkdir -p "$root" && cp -r /stage/usr/. "$root"
 strip "$root/bin/vera" "$root/bin/vera-osdi-host"
 
 # GCC's libraries that the run-time libraries are compiled with: an older system lacks some of the C++ one (src/backend/link.cpp, ownCxx), and
-# with all of them lld links a library without a C compiler (withoutDriver).
-for file in libstdc++.a libgcc.a libgcc_eh.a crtbeginS.o crtendS.o; do cp "$(g++-13 -print-file-name=$file)" "$root/lib/vera/"; done
+# with all of them lld links without a C compiler (withoutDriver).
+for file in libstdc++.a libgcc.a libgcc_eh.a; do cp "$(g++-13 -print-file-name=$file)" "$root/lib/vera/"; done
 
 # LLVM, lld and what they need but the C and C++ libraries, each with its licence. vera looks for ld.lld in ../bin of its libLLVM.
 to=$root/lib/vera/llvm

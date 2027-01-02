@@ -13,6 +13,8 @@
 - A variable that an `always @(a)` block reads without waiting for it (`always @(a) q = b;`) could have an old value for that block in a compiled program: where a bench writes `a` and `b` in one
   time step and a loop of clock edges follows at once. In releases too; `vera --run` was right.
 - `--emit=lib` and `--emit=shared` died on a Verilog design with a user-defined primitive that has a constant at an input with edges in its table, in releases too.
+- A device of `--emit=core` with an array that it reads or writes at a computed index could not be compiled by another LLVM than VerA's own (LLVM 22, `zig cc`): a name that LLVM writes in another way since
+  then. In releases too.
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
@@ -47,13 +49,14 @@
 - A VPI application that nothing calls in a run, because it has left no callback and the design uses none of its system tasks (a library for wave files that a project always loads), costs
   the run nothing any more, in `vera --run` and in programs compiled for applications. Such a program was up to a hundred times as slow as one without.
 
+- Compiling a design whose dump shows a net chosen at run time among many instances (`q[sel]` of 40) takes half as long.
+
 **Installing**
 
 - Version 0.30.3 did not build where LLVM's library is installed without its headers, nor with `./build.sh` unless told where they are: one of our own declarations was missing.
-- With a release, `--emit=osdi` and `--emit=shared` need no C compiler and no linker on the machine any more: the release brings what links them, and uses it where there is a compiler too. For
-  the same `--target-cpu` one source gives the same file on every system then. The C++ library that they are made with is in them: a small one is 0.3 MB larger than with 0.30.3, one of a mixed
-  design 1.4 MB, and they load in less than half the time.
-- Programs (`--emit=exe`) are linked by a C compiler alone (the package `gcc`, or `clang`): no C++ compiler is needed. Without any, the message names the packages.
+- A release needs no C compiler and no linker on the machine any more: it brings what links programs (`--emit=exe`) and libraries (`--emit=osdi`, `--emit=shared`), and uses it where there is a
+  compiler too. What it makes needs the C library alone, of the system it was made on or a later one. A VerA built from source still links with `cc`.
+- The libraries have the C++ library in them that they are made with: a small one is 0.3 MB larger than with 0.30.3, one of a mixed design 1.4 MB, and they load in less than half the time.
 
 ## v0.30.3 — 2027-01-01
 

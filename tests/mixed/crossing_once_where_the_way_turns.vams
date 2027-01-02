@@ -1,0 +1,19 @@
+//@ args: --run
+// A crossing whose answer changes how the value goes on is there once, in both halves. V(a) rises by 1 V/ns; at 1.0004 V the digital half doubles
+// the capacitance, and it goes on half as fast: 2.0002 V at 3 ns. The level is between two ticks, so that the point is not at one.
+// rounds: 5e-9 5e-10
+`timescale 1ns/1ps
+`include "disciplines.vams"
+module crossing_once_where_the_way_turns;
+  electrical a; reg s = 0; integer n = 0, k;
+  always @(cross(V(a) - 1.0004, 1, 1e-17, 1e-12)) begin n = n + 1; s = 1; $display("digital %0d at %.3f", n, $realtime); end
+  initial #3 $display("digital %0d analog %0d V %.4f", n, k, V(a));
+  analog begin
+    @(initial_step) k = 0;
+    I(a) <+ (s ? 2p : 1p) * ddt(V(a)) + (analysis("static") ? V(a) : -1m);
+    @(cross(V(a) - 1.0004, 1, 1e-17, 1e-12)) k = k + 1;
+  end
+endmodule
+//! print none
+//! time 0, 10p, 5n
+//! solve

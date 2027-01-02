@@ -620,14 +620,12 @@ struct vd_program {
 };
 }
 
-// `run(v)` for view `view` and, before it, for those that it needs. `fresh(v)`: this one is still to be run, and not the
-// next time.
+// `run(v)` for the views that view `view` needs, each after what it needs itself. `fresh(v)`: this one is still to be run,
+// and not the next time.
 template <class Fresh, class Run>
-void eachView(const vd_component& c, uint32_t view, const Fresh& fresh, const Run& run) {
-  if (!fresh(view)) return;
-  if (c.needs)
-    for (uint32_t i = c.needs[view]; i < c.needs[view + 1]; ++i) eachView(c, c.needs[i], fresh, run);
-  run(view);
+void eachNeeded(const vd_component& c, uint32_t view, const Fresh& fresh, const Run& run) {
+  for (uint32_t i = c.needs[view]; i < c.needs[view + 1]; ++i)
+    if (const uint32_t v = c.needs[i]; fresh(v)) eachNeeded(c, v, fresh, run), run(v);
 }
 // What a program and its run-time library must agree on: the layouts generated code uses, and
 // a version to raise when their meaning changes without their size (the image: image.cpp).
@@ -808,6 +806,8 @@ struct Kernel : elab::ExprEval {
     uint32_t unarmed = 0;                      // processes that have not started
     uint32_t starting = 0;                     // RunMember events that are queued
     bool sweepQueued = false, inSweep = false;
+    bool cellsMoved =
+        false;  // a register of a primitive has been written, and nobody has been run since (Kernel::settleCells)
     Thread* thread = nullptr;  // what a body runs on (none of its own: tid kNone32)
   } planRun;
   std::deque<Thread> planThread_;
@@ -979,6 +979,11 @@ struct Kernel : elab::ExprEval {
   void tieKnots(uint32_t net);
   bool aloneIn(uint32_t knot, uint32_t obj) const;
   void keepForLogic(uint32_t obj, uint32_t elem);
+  // A net is about to change by an event: as a variable does (Kernel::writeNarrow).
+  void netMoves(uint32_t net, uint32_t elem) {
+    if (hot.lazy) [[unlikely]]
+      keepForLogic(net, elem);
+  }
   // May a unit of the sweep be evaluated now? Asked by whoever wants its value although nothing that it waits for has
   // changed: a reader of a cell (touchUnit, makeRecipe), and the components when they leave (sweepAnew). Everything
   // else goes through `mark`: a change.
@@ -998,6 +1003,7 @@ struct Kernel : elab::ExprEval {
   CycleRun::Cell outPlace(const CycleRun::Net& n) const;
   static CycleRun::Cell elementAt(const uint8_t* tile, const vd_field& f, uint32_t lanes, uint32_t row, uint32_t lane);
   void view(const CycleRun::Net& n);
+  [[gnu::noinline]] void viewBehind(const CycleRun::Net& n);  // ... and before them those that it needs
   uint32_t makeRecipe(uint32_t obj, uint32_t elem);
   void runRecipe(uint32_t number);
   // What the running thread woke, while nothing else is waiting: done when it stops, without events.
@@ -1272,6 +1278,7 @@ struct Kernel : elab::ExprEval {
   void checkWaiter(uint32_t wid);
   void scheduleNba(std::span<const Thread::NbaPart> parts, const LogicVec& value, double real, uint64_t time);
   void execute(const Event& ev);
+  void settleCells();
   uint64_t pickDelay(const uint32_t delay[3], uint8_t n, uint32_t scope, Bit from, Bit to, bool vectorRule,
                      const LogicVec* fromV, const LogicVec* toV);
   Bit gateValue(Gate& g);

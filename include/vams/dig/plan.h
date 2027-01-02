@@ -54,6 +54,10 @@ struct Plan {
   bool shorts = false;  // the function of some assignment reads variables that are none of its arguments: it is not
                         // looked at while the processes begin
   uint32_t madeObjects = 0xFFFFFFFFu;  // ... and variables: in a clocked process nothing of them is left when it ends
+  uint32_t cells = 0, cellsEnd = 0;    // those of [cells, cellsEnd) came of user-defined primitives (udp_plan.cpp)
+  // A primitive gives its output at once, and the logic behind it has settled before the first `<=` is made. It is a process that writes
+  // with `<=` itself here: whoever is woken in the same moment has to find that logic settled (Kernel::settleCells).
+  bool ofCell(uint32_t o) const { return o - cells < cellsEnd - cells; }
 
   // ---- the sweep ----
   // Unit = a continuous assignment, or an `always` block that computes combinational values.

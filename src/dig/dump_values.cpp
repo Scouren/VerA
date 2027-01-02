@@ -169,17 +169,18 @@ void Kernel::findDumpPlaces() {
       w.outside.push_back(i);
       continue;
     }
-    if (const uint32_t out = slot == kNone32 ? 0 : cycle.outOf[slot]) {
+    if (const uint32_t out = slot == kNone32 ? 0 : cycle.outOf[slot];
+        out && !std::exchange(seen[cycle.outs[out - 1].viewed], uint8_t(1))) {
       const CycleRun::Net& n = cycle.outs[out - 1];
       const vd_component& c = program->components[n.comp];
       const CycleRun::Component& x = cycle.comps[n.comp];
       const uint32_t number = c.fields[n.field].depth, marks = n.viewed - number;
-      eachView(
-          c, number, [&](uint32_t v) { return !std::exchange(seen[marks + v], uint8_t(1)); },
-          [&](uint32_t v) {
-            w.views.push_back(
-                {c.views[v], cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, &x.unknown, marks + v});
-          });
+      auto put = [&](uint32_t v) {
+        w.views.push_back(
+            {c.views[v], cycle.state + x.at + size_t(n.lane / c.tileLanes) * c.tileBytes, &x.unknown, marks + v});
+      };
+      if (c.needs) eachNeeded(c, number, [&](uint32_t v) { return !std::exchange(seen[marks + v], uint8_t(1)); }, put);
+      put(number);
     }
     for (const uint8_t* plane : {c.at, c.unknown})
       if (plane) addDumpParts(parts, static_cast<uint64_t>(plane - cycle.state) * 8 + c.shift, width, i);

@@ -199,7 +199,7 @@ Equal ones are one function with a row in the same way, in designs of any size, 
 
 Nets that hang on the same registers and inputs are one view. Under a dump the logic of one net is under many others, and a view reads the nets of other views instead of
 computing them again (`FlowBody::lent`). What is under a net hangs on no more than the net itself, so "the one that hangs on less comes first" is an order without circles. Who runs
-a view runs those before it that it needs (`vd_component::needs`, `eachView`; in a loop of a bench `Gen::lookFunction`).
+a view runs those before it that it needs (`vd_component::needs`, `eachNeeded`; in a loop of a bench `Gen::lookFunction`).
 
 ### Decisions that were tried the other way
 

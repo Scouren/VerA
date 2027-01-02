@@ -52,10 +52,9 @@
 **Installing**
 
 - Version 0.30.3 did not build where LLVM's library is installed without its headers, nor with `./build.sh` unless told where they are: one of our own declarations was missing.
-- With a release, `--emit=osdi` and `--emit=shared` need no C compiler and no linker on the machine any more: the release brings what links them, and uses it where there is a compiler too. For
-  the same `--target-cpu` one source gives the same file on every system then. The C++ library that they are made with is in them: a small one is 0.3 MB larger than with 0.30.3, one of a mixed
-  design 1.4 MB, and they load in less than half the time.
-- Programs (`--emit=exe`) are linked by a C compiler alone (the package `gcc`, or `clang`): no C++ compiler is needed. Without any, the message names the packages.
+- A release needs no C compiler and no linker on the machine any more: it brings what links programs (`--emit=exe`) and libraries (`--emit=osdi`, `--emit=shared`), and uses it where there is a
+  compiler too. What it makes needs the C library alone, of the system it was made on or a later one. A VerA built from source still links with `cc`.
+- The libraries have the C++ library in them that they are made with: a small one is 0.3 MB larger than with 0.30.3, one of a mixed design 1.4 MB, and they load in less than half the time.
 
 ## v0.30.3 — 2027-01-01
 

@@ -15,7 +15,7 @@ What in this repository follows somebody else's text:
 What a release carries beside VerA, with the licence of each in share/doc/vera/bundled:
 
 * lib/vera/llvm: LLVM and its linker, and the libraries that they use.
-* lib/vera/libstdc++.a, libgcc.a, libgcc_eh.a, crtbeginS.o and crtendS.o: parts of GCC 13, GNU General Public License 3 or later with
+* lib/vera/libstdc++.a, libgcc.a and libgcc_eh.a: parts of GCC 13, GNU General Public License 3 or later with
   the GCC Runtime Library Exception 3.1, unchanged from Ubuntu's toolchain test builds, where their source is:
   https://launchpad.net/~ubuntu-toolchain-r/+archive/ubuntu/test. VerA links what it needs of them into the libraries and programs that
   it makes. The exception allows that under any terms.

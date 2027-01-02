@@ -28,8 +28,8 @@ installs the latest release below your home directory, with the LLVM it needs. O
     sudo dnf install ./vera-0.30.3-1.x86_64.rpm           # Fedora
     sudo pacman -U ./vera-0.30.3-1-x86_64.pkg.tar.zst     # Arch
 
-With Nix, `nix profile add github:Scouren/VerA` builds and installs it. An installed release needs nothing else to run designs and to make
-libraries of them (`--emit=osdi`, `--emit=shared`); programs (`--emit=exe`) are linked by a C compiler (`cc`).
+With Nix, `nix profile add github:Scouren/VerA` builds and installs it. An installed release needs nothing else, no C compiler either, to run
+designs and to compile them to programs and libraries.
 
 **From source** it takes GCC 13 or Clang 19 (or later), CMake, and the LLVM shared library, version 18 to 23 (`libLLVM`; its headers are optional). Ninja and lld are used when they are
 there. Python 3 runs the checks. `nix develop` has all of it.

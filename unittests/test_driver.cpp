@@ -244,8 +244,8 @@ endmodule
   std::filesystem::remove(at), std::filesystem::remove(state);
 }
 
-// Where the run-time libraries have beside them what a C compiler adds to a link, as in a release, lld links a library alone.
-TEST(a_library_needs_no_c_compiler) {
+// Where the run-time libraries have GCC's libraries beside them, as in a release, lld links alone.
+TEST(programs_and_libraries_need_no_c_compiler) {
   namespace fs = std::filesystem;
   if (findLld().empty()) return;
   const fs::path dir = fs::temp_directory_path() / ("vera_nocc_" + std::to_string(getpid()));
@@ -253,7 +253,7 @@ TEST(a_library_needs_no_c_compiler) {
   for (const auto& entry : fs::directory_iterator(fs::read_symlink("/proc/self/exe").parent_path()))
     if (entry.path().extension() == ".a" || entry.path().filename() == "lto")
       fs::create_symlink(entry.path(), dir / entry.path().filename());
-  for (const std::string file : {"crtbeginS.o", "crtendS.o", "libstdc++.a", "libgcc.a", "libgcc_eh.a"}) {
+  for (const std::string file : {"libstdc++.a", "libgcc.a", "libgcc_eh.a"}) {
     std::string at;
     if (FILE* p = popen(("cc -print-file-name=" + file).c_str(), "r")) {
       char text[4096];
@@ -284,9 +284,31 @@ TEST(a_library_needs_no_c_compiler) {
     const std::string bytes{std::istreambuf_iterator<char>(in), {}};
     CHECK(bytes.contains("libc.so.6") && bytes.contains("libm.so.6") && !bytes.contains("libstdc++.so"));
   }
-  fs::remove(dir / "crtendS.o");  // an installation without them: the C compiler's work, as ever
-  CHECK_EQ(run({"--emit=osdi", runtime, "--no-cache", "-o", library, "m.va"}, device, &out, &err), 1);
-  CHECK(err.contains("install a C compiler"));
+  // A program: what it prints goes through a pipe, and its end is its status.
+  const std::string program = (dir / "p").string();
+  for (const auto& [file, source, option, wanted, status] :
+       {std::tuple{"p.v",
+                   std::string("module m; integer i; initial begin for (i = 0; i < 3; i = i + 1) $write(\"%0d \", i);\n"
+                               "  $finish(0); end endmodule\n"),
+                   "", "0 1 2 ", 0},
+        {"p.va", device, " --list", "", 0},
+        {"p.va", device, " --no-such-option", "", 2}}) {
+    CHECK_EQ(run({"--emit=exe", runtime, "--no-cache", "-o", program, file}, source, &out, &err), 0);
+    std::string printed;
+    int ended = -1;
+    if (FILE* p = popen((program + option + " 2>&1").c_str(), "r")) {
+      char text[4096];
+      printed.assign(text, fread(text, 1, sizeof text, p));
+      ended = pclose(p);
+    }
+    CHECK(!printed.empty() && printed.starts_with(wanted));
+    CHECK_EQ(WIFEXITED(ended) ? WEXITSTATUS(ended) : -1, status);
+  }
+  fs::remove(dir / "libgcc_eh.a");  // an installation without them: the C compiler's work, as ever
+  for (const char* emit : {"--emit=osdi", "--emit=exe"}) {
+    CHECK_EQ(run({emit, runtime, "--no-cache", "-o", library, "m.va"}, device, &out, &err), 1);
+    CHECK(err.contains("install a C compiler"));
+  }
   fs::remove_all(dir);
 }
 

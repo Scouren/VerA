@@ -190,7 +190,21 @@ struct PlanCheck {
       for (const Instr& in : body(p.units[u].id).ins)
         if (in.op == SOp::Assign)
           leaves(in.a, [&](const LVal& l) {
-            fn(k.rep(l.obj), kNone32, ~uint64_t(0), int64_t(0), k.objects[k.rep(l.obj)].width);
+            const uint32_t o = k.rep(l.obj);
+            const Object& d = k.objects[o];
+            Kernel& of = const_cast<Kernel&>(k);
+            bool constant = l.index != kNone32;
+            for (uint32_t i = 0; constant && i < k.extra[l.index]; ++i)
+              constant = readsNothing(k.extra[l.index + 1 + i]);
+            uint32_t elem;
+            if (!constant || !of.elemIndex(d, l.index, elem)) elem = kNone32;
+            int64_t lo = 0;
+            uint32_t w = d.width;
+            if (l.op == LOp::Part)
+              lo = static_cast<int32_t>(l.a), w = l.width;
+            else if (elab::I128 at = 0; l.op == LOp::Bit && readsNothing(l.a) && of.evalIndex(l.a, at))
+              lo = d.range.offset(at), w = 1;
+            fn(o, elem, mask(o, lo, w), lo, w);
           });
     } else {
       for (uint32_t d : k.assigns[p.units[u].id].drivers) {

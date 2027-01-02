@@ -7,6 +7,8 @@
 - A device of `--emit=core` answered `analysis()` as in a DC analysis, whatever the simulator ran. Where a current, a state or a text hangs on the answer it now has the fields `$analysis` and
   `$static`, which the simulator writes, and answers as LRM table 4-22 says ([docs/core.md](docs/core.md#what-a-model-asks-the-simulator)).
 - `analysis("static")` is 1 at the operating point of a noise analysis (`vera --run` and the programs, with `//! frequencies`).
+- Mixed designs in long runs with a fine precision: from 1e12 ticks on (1 ms at 1 fs) the digital half ran up to a few ticks ahead of the analog one, so what it does a few fs after the last
+  point still happened. It is never a tick now.
 
 **`--emit=core` has interface version 15**
 

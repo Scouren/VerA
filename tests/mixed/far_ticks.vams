@@ -1,0 +1,28 @@
+//@ args: --run
+// 10 ms in ticks of 1 fs are 1e13: a millionth of a millionth of that is ten ticks. What the digital half does a few ticks before a point
+// of the analog one, or behind the last, still has its own time.
+//! analysis tran
+//! time 0, 5m, 10m
+//! print none
+`timescale 1fs/1fs
+`include "disciplines.vams"
+module far_ticks(out);
+  inout out;
+  electrical out;
+  reg q, r;
+  time at;
+  initial begin
+    q = 0;
+    r = 0;
+    at = 0;
+    #(64'd9999999999996) q = 1;
+    at = $time;
+    #9 r = 1;  // 5 fs behind the last point
+    $display("never");
+  end
+  analog begin
+    V(out) <+ q;
+    @(posedge q) $strobe("q rises at %.17g", $abstime);
+    @(final_step) $strobe("last point %.17g: q %d r %d", $abstime, q, r);
+  end
+endmodule

@@ -41,6 +41,7 @@
 
 **Installing**
 
+- Version 0.30.3 did not build where LLVM's library is installed without its headers, nor with `./build.sh` unless told where they are: one of our own declarations was missing.
 - With a release, a C compiler alone links what VerA makes (the package `gcc`, or `clang`): no C++ compiler is needed. The libraries of `--emit=osdi` and `--emit=shared` have the C++ library in
   them that they are made with. A small one is 0.2 MB larger for it and loads in a quarter of the time. Without any compiler the message names the packages.
 
